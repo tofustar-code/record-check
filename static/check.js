@@ -1,6 +1,6 @@
 // 점검하기: 글의 목록과 규칙을 받아 고칠 곳의 목록을 돌려줍니다. 화면이나 파일은 다루지 않습니다.
 //
-// 글(record): { id, text, area, subject, student, group, inherited, locked }
+// 글(record): { id, text, area, subject, student, group, club, locked }
 // 고칠 곳(issue): { id, rec, type, level, start, end, found, fix, sure, why, src }
 //   start가 null이면 글 전체에 대한 것, fix가 null이면 교사가 직접 고칠 것입니다.
 
@@ -42,9 +42,35 @@ export function sentences(s) {
   return out;
 }
 
-function inText(rec, R) {
-  const s = rec.text, found = [];
-  const add = (w, start, end, fix) => found.push({ rec, type: w.type, level: w.level, start, end, found: s.slice(start, end), fix, sure: !!w.sure && fix != null, why: w.why, src: w.src });
+// ---------- 동아리명 ----------
+// 동아리 이름에 든 '방과후'나 영문은 고칠 것이 아니므로 점검하지 않습니다.
+// 이름으로 보는 것: '(이름)(34시간)', 동아리활동 글의 맨 앞 '(이름)'과 '이름(34시간)', 동아리명 열(rec.club), 그리고 이렇게 찾은 이름이 다시 나온 곳
+const PAREN = '[(\\[]([^()\\[\\]\\n]*(?:\\([^()\\n]*\\)[^()\\[\\]\\n]*)*)[)\\]]', HOURS = '\\s*[(\\[]\\s*\\d+\\s*시간';
+const CLUB_AT = [[new RegExp(PAREN + HOURS, 'g'), ['동아리활동', '자유학기활동']], [new RegExp('^[ \\t]*' + PAREN, 'gm'), ['동아리활동']], [new RegExp('^[ \\t]*([^()\\[\\]\\n.]{2,30})' + HOURS, 'gm'), ['동아리활동']]];
+// 글 속의 '방과후 영어 동아리', 'AI 동아리', '방과후학교스포츠클럽'. 여기서는 '방과후'와 영문만 넘기고 나머지 규칙은 그대로 봅니다
+const CLUB_WORD = /(?:방과\s?후(?:\s?학교)?\s?)?(?:[A-Za-z][\w&·.'\u2019-]*\s){0,3}(?:[A-Za-z][\w&·.'\u2019-]*\s?)?(?:[가-힣]{1,9}(?<![을를이가은는로서의과와도에고며및])\s?){0,2}(?:동아리|스포츠\s?클럽)|['"\u2018\u201c][^'"\u2018\u2019\u201c\u201d\n]{1,30}['"\u2019\u201d]\s?(?:동아리|스포츠\s?클럽)/g;
+const softly = (type, word) => type === '영문·줄임말' || type === '방과후·사교육' || (type === '상호명' && /^[A-Za-z ]+$/.test(word));
+function namesIn(rec) {
+  const out = [];
+  for (const [rx, areas] of CLUB_AT) if (areas.includes(rec.area)) for (const m of rec.text.matchAll(rx)) if (m[1].length <= 50 && /[A-Za-z가-힣]/.test(m[1])) { const start = m.index + m[0].indexOf(m[1]); out.push({ start, end: start + m[1].length, name: m[1] }); }
+  return out;
+}
+function clubNames(records) {
+  const all = new Set();
+  const put = (name) => { const n = name.trim(); if (n.length > 3 && /[A-Za-z]|(?:반|부|단|동아리|클럽)$/.test(n)) all.add(n); };
+  for (const rec of records) { if (rec.club) put(rec.club); if (rec.area === '동아리활동') for (const { name } of namesIn(rec)) { put(name); put(name.split(/[:：]/)[0]); } }
+  return [...all];
+}
+function clubSpots(rec, names) {
+  const s = rec.text, out = namesIn(rec);
+  for (const n of names) for (let i = s.indexOf(n); i >= 0; i = s.indexOf(n, i + n.length)) out.push({ start: i, end: i + n.length });
+  for (const m of s.matchAll(CLUB_WORD)) if (!/수업|강좌|프로그램|보충/.test(m[0])) out.push({ start: m.index, end: m.index + m[0].length, soft: true });
+  return out;
+}
+
+function inText(rec, R, names) {
+  const s = rec.text, found = [], clubs = clubSpots(rec, names);
+  const add = (w, start, end, fix) => clubs.some((c) => start < c.end && end > c.start && (!c.soft || softly(w.type, s.slice(start, end)))) || found.push({ rec, type: w.type, level: w.level, start, end, found: s.slice(start, end), fix, sure: !!w.sure && fix != null, why: w.why, src: w.src });
   for (const w of ready(R)) {
     if (w.areas && !w.areas.includes(rec.area)) continue;
     for (const m of s.matchAll(w.rx)) {
@@ -81,10 +107,10 @@ function inText(rec, R) {
 const key = (s) => s.replace(/[\s.,!?'"‘’“”·]/g, '');
 
 export function check(records, R) {
-  const out = [], groups = new Map(), seen = new Map();
+  const out = [], groups = new Map(), seen = new Map(), names = clubNames(records);
   const whole = (rec, type, level, why, src, more = {}) => out.push({ rec, type, level, start: null, end: null, found: '', fix: null, sure: false, why, src, ...more });
   for (const rec of records) {
-    out.push(...inText(rec, R));
+    out.push(...inText(rec, R, names));
     if (!groups.has(rec.group)) groups.set(rec.group, []);
     groups.get(rec.group).push(rec);
     if (R.noEnding.includes(rec.area)) continue;

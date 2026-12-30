@@ -87,7 +87,6 @@ export default {
     { type: '문장 표현', level: 'look', re: '(?<![가-힣])([가-힣]{2,}) \\1(?![가-힣])', to: '$1', why: '같은 말이 이어서 두 번 나옵니다.', src: '작성 관례' },
     { type: '특수문자', level: 'look', re: '[★☆♥♡♣♠◆◇■□●○▶▷※→⇒^_#@&*<>{}\\[\\]|\\\\]|\\p{Extended_Pictographic}', why: '특수문자는 나이스에서 깨질 수 있으니 빼거나 말로 바꿉니다.', src: '작성 관례' },
     { type: '빈칸·문장부호', level: 'look', re: '[ \\t\\u00a0]{2,}', to: ' ', sure: true, why: '빈칸이 두 개 넘게 이어집니다.', src: '작성 관례' },
-    { type: '빈칸·문장부호', level: 'look', re: '^\\s+|\\s+$', to: '', sure: true, why: '글의 앞뒤에 빈칸이나 줄바꿈이 있습니다. 바이트만 차지합니다.', src: '작성 관례' },
     { type: '빈칸·문장부호', level: 'look', re: '\\.{2,}', to: '.', sure: true, why: '마침표가 겹쳤습니다.', src: '작성 관례' },
     { type: '빈칸·문장부호', level: 'look', re: '[ \\t]+([.,])', to: '$1', sure: true, why: '문장부호 앞에 빈칸이 있습니다.', src: '작성 관례' },
     { type: '빈칸·문장부호', level: 'look', re: '(?<=[가-힣])\\.(?=[가-힣])', to: '. ', sure: true, why: '마침표 뒤에 빈칸이 없습니다.', src: '작성 관례' },

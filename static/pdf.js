@@ -4,7 +4,8 @@
 //
 // 읽는 순서: 객체 찾기 → 쪽마다 글자의 자리와 표의 선 모으기 → 선으로 둘러싸인 칸에 글자 넣기
 // 읽지 못하는 것: 암호가 걸린 파일, 사진으로 스캔한 파일, 글자 정보가 빠진 파일, 선이 없는 표. 까닭을 알려 주고 멈춥니다.
-import { make } from './excel.js?v=20261230a';
+import { make } from './excel.js?v=20261230b';
+import { PRINT } from './pages.js?v=20261230b';
 
 const latin = (b) => { let s = ''; for (let i = 0; i < b.length; i += 32768) s += String.fromCharCode.apply(null, b.subarray(i, i + 32768)); return s; };
 const toBytes = (s) => Uint8Array.from(s, (c) => c.charCodeAt(0));
@@ -236,6 +237,32 @@ function weld(lines) {
   return out;
 }
 
+// ---------- 출력 정보 줄 빼기 ----------
+// 쪽 맨 아래의 '학교명/출력한 날과 시각/IP/출력한 사람'은 기록이 아니므로 표를 되살리기 전에 뺍니다. 같은 높이에 있는 표의 글자는 남깁니다.
+function unprint(glyphs) {
+  // 이어서 찍은 글자끼리(표와 겹쳐 찍힌 경우) 먼저 보고, 다음으로 높이가 같은 글자끼리 봅니다
+  const runs = [], rows = [], gone = new Set();
+  for (const g of glyphs) {
+    if (!g.u.trim()) continue;
+    const r = runs.at(-1); if (r && Math.abs(r.y - g.y) < g.size * 0.3 && g.x > r.all.at(-1).x - g.size * 0.3) r.all.push(g); else runs.push({ y: g.y, all: [g] });
+    const l = rows.find((q) => Math.abs(q.y - g.y) < g.size * 0.3); if (l) l.all.push(g); else rows.push({ y: g.y, all: [g] });
+  }
+  for (const row of [...runs, ...rows]) {
+    const all = row.all.filter((g) => !gone.has(g));
+    if (all.filter((g) => g.u === '/').length < 3) continue;
+    const line = []; // 겹쳐 쓴 글자는 하나로 묶습니다
+    for (const g of all.sort((a, b) => a.x - b.x)) { const p = line.at(-1); if (p && p[0].u === g.u && Math.abs(p[0].x - g.x) < g.size * 0.15) p.push(g); else line.push([g]); }
+    let text = ''; const owner = []; line.forEach((q, i) => { for (const c of q[0].u) { text += c; owner.push(i); } });
+    const m = PRINT.exec(text); if (!m) continue;
+    const near = (i) => line[i + 1] && line[i + 1][0].x - line[i][0].to < line[i][0].size * 1.5;
+    let from = owner[m.index], to = owner[m.index + m[0].length - 1];
+    while (from > 0 && near(from - 1)) from--;
+    while (near(to)) to++;
+    for (let i = from; i <= to; i++) for (const g of line[i]) gone.add(g);
+  }
+  return gone.size ? glyphs.filter((g) => !gone.has(g)) : glyphs;
+}
+
 // ---------- 표 되살리기 ----------
 const place = (list, v) => { let best = 0; list.forEach((x, i) => { if (Math.abs(x - v) < Math.abs(list[best] - v)) best = i; }); return best; };
 const cluster = (values, gap) => { const out = []; for (const v of values.sort((a, b) => a - b)) if (!out.length || v - out.at(-1) > gap) out.push(v); return out; };
@@ -292,7 +319,7 @@ export async function open(file) {
   const pages = [], count = { all: 0, lost: 0 };
   try {
     const doc = new Doc(s), fonts = new Map(); await doc.ready();
-    for (const p of doc.pages()) { const got = await readPage(doc, p, fonts); count.all += got.count.all; count.lost += got.count.lost; pages.push(cellsOf(got)); }
+    for (const p of doc.pages()) { const got = await readPage(doc, p, fonts); count.all += got.count.all; count.lost += got.count.lost; got.glyphs = unprint(got.glyphs); pages.push(cellsOf(got)); }
   } catch (e) { if (Object.values(STOP).includes(e.message)) throw e; stop('broken'); }
   if (count.all < 5) stop('scan');
   if (count.lost > count.all * 0.02) stop('code');

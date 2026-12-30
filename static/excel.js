@@ -161,6 +161,21 @@ export async function make(name, rows, widths, log) {
   if (log) await addSheet(parts, '점검 기록', log);
   return writeZip(parts);
 }
+// 여러 시트로 된 새 엑셀. list: [{ name, rows, widths }]. 첫 줄은 굵게 하고 고정하며, 긴 글은 칸 안에서 줄을 바꿔 보여 줍니다.
+export async function makeBook(list) {
+  const parts = new Map(), type = 'application/vnd.openxmlformats-officedocument.spreadsheetml', part = (n, t) => `<Override PartName="/xl/${n}" ContentType="${type}.${t}+xml"/>`;
+  parts.set('[Content_Types].xml', await pack(`${HEAD}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/>${part('workbook.xml', 'sheet.main')}${part('styles.xml', 'styles')}${list.map((_, i) => part(`worksheets/sheet${i + 1}.xml`, 'worksheet')).join('')}</Types>`));
+  parts.set('_rels/.rels', await pack(`${HEAD}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL}/officeDocument" Target="xl/workbook.xml"/></Relationships>`));
+  parts.set('xl/workbook.xml', await pack(`${HEAD}<workbook xmlns="${MAIN}" xmlns:r="${REL}"><sheets>${list.map((s, i) => `<sheet name="${esc(s.name.replace(/[\\/?*:[\]]/g, ' ').slice(0, 31))}" sheetId="${i + 1}" r:id="rId${i + 1}"/>`).join('')}</sheets></workbook>`));
+  parts.set('xl/_rels/workbook.xml.rels', await pack(`${HEAD}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships">${list.map((_, i) => `<Relationship Id="rId${i + 1}" Type="${REL}/worksheet" Target="worksheets/sheet${i + 1}.xml"/>`).join('')}<Relationship Id="rId${list.length + 1}" Type="${REL}/styles" Target="styles.xml"/></Relationships>`));
+  const font = (b) => `<font>${b}<sz val="11"/><name val="맑은 고딕"/><family val="2"/></font>`, side = ['left', 'right', 'top', 'bottom'].map((s) => `<${s} style="thin"><color rgb="FFBFBFBF"/></${s}>`).join('');
+  parts.set('xl/styles.xml', await pack(`${HEAD}<styleSheet xmlns="${MAIN}"><fonts count="2">${font('')}${font('<b/>')}</fonts><fills count="3"><fill><patternFill patternType="none"/></fill><fill><patternFill patternType="gray125"/></fill><fill><patternFill patternType="solid"><fgColor rgb="FFE4EFE3"/><bgColor indexed="64"/></patternFill></fill></fills><borders count="2"><border><left/><right/><top/><bottom/><diagonal/></border><border>${side}<diagonal/></border></borders><cellStyleXfs count="1"><xf numFmtId="0" fontId="0" fillId="0" borderId="0"/></cellStyleXfs><cellXfs count="3"><xf numFmtId="0" fontId="0" fillId="0" borderId="0" xfId="0"/><xf numFmtId="0" fontId="1" fillId="2" borderId="1" xfId="0" applyFont="1" applyFill="1" applyBorder="1" applyAlignment="1"><alignment horizontal="center" vertical="center"/></xf><xf numFmtId="0" fontId="0" fillId="0" borderId="1" xfId="0" applyBorder="1" applyAlignment="1"><alignment vertical="top" wrapText="1"/></xf></cellXfs></styleSheet>`));
+  for (const [i, s] of list.entries()) {
+    const body = sheetXml(s.rows, s.widths).replace(/<row r="(\d+)">([\s\S]*?)<\/row>/g, (_, r, cells) => `<row r="${r}">${cells.replace(/<c r=/g, `<c s="${r === '1' ? 1 : 2}" r=`)}</row>`);
+    parts.set(`xl/worksheets/sheet${i + 1}.xml`, await pack(body.replace('<cols>', '<sheetViews><sheetView workbookViewId="0"><pane ySplit="1" topLeftCell="A2" activePane="bottomLeft" state="frozen"/></sheetView></sheetViews><cols>')));
+  }
+  return writeZip(parts);
+}
 export function download(blob, name) {
   const a = document.createElement('a'), url = URL.createObjectURL(blob);
   a.href = url; a.download = name; document.body.append(a); a.click(); a.remove();

@@ -1,9 +1,9 @@
 // 화면: 올리기 → 열 확인 → 고칠 곳 → 내려받기. 저장소(localStorage)와 서버를 쓰지 않습니다.
-import { colName, download, make, open } from './excel.js?v=20261230a';
-import { flow, pageRow, split } from './pages.js?v=20261230a';
-import { apply, bytes, check } from './check.js?v=20261230a';
-import { YEARS } from './rules/index.js?v=20261230a';
-import { SAMPLE, WIDTHS } from './sample.js?v=20261230a';
+import { colName, download, make, makeBook, open } from './excel.js?v=20261230b';
+import { flow, pageRow, split, trimEdges } from './pages.js?v=20261230b';
+import { apply, bytes, check } from './check.js?v=20261230b';
+import { YEARS } from './rules/index.js?v=20261230b';
+import { SAMPLE, WIDTHS } from './sample.js?v=20261230b';
 
 const $ = (s) => document.querySelector(s);
 function el(tag, props = {}, ...kids) {
@@ -28,7 +28,7 @@ async function load(file) {
   say();
   try {
     // PDF를 읽는 코드는 PDF를 올렸을 때만 받습니다
-    const pdf = /\.pdf$/i.test(file.name), book = pdf ? await (await import('./pdf.js?v=20261230a')).open(file) : await open(file);
+    const pdf = /\.pdf$/i.test(file.name), book = pdf ? await (await import('./pdf.js?v=20261230b')).open(file) : await open(file);
     S = { book, sheet: book.sheets[0], roles: [], head: 1, join: true, records: null, picked: new Set(), passed: new Set(), saved: true };
     $('#again').hidden = false; $('#s3').hidden = $('#s4').hidden = true;
     guess(); drawColumns();
@@ -49,6 +49,7 @@ addEventListener('beforeunload', (e) => { if (S && !S.saved) e.preventDefault();
 
 // ---------- 2. 열 ----------
 const tidy = (s) => String(s).replace(/\s/g, '');
+const isClub = (t) => /^(?:동아리|부서|클럽|동아리부서)(?:명|명칭|이름)$/.test(tidy(t)); // 이름만 적는 열
 function areaOf(s) {
   const t = tidy(s);
   if (/행동특성|종합의견|행특/.test(t)) return '행동특성 및 종합의견';
@@ -90,7 +91,7 @@ function guessRoles() {
   }
   let title = sheet.name; for (let r = 1; r < head; r++) for (let c = 1; c <= sheet.cols; c++) title += ` ${sheet.text(c, r)}`;
   for (let c = 1; c <= sheet.cols; c++) {
-    if (S.roles[c] || len[c] < 15) continue;
+    if (S.roles[c] || len[c] < 15 || isClub(sheet.top(c, head))) continue;
     const t = sheet.top(c, head), a = areaOf(t);
     S.roles[c] = `글:${a || (S.roles.includes('영역') ? BY : S.roles.includes('과목') ? '과목별 세특' : areaOf(title) || '그 밖의 글')}`;
   }
@@ -132,6 +133,8 @@ function drawColumns() {
 function collect() {
   const out = [], at = (r) => S.roles.indexOf(r), cols = S.roles.map((r, c) => [c, r]).filter(([, r]) => r?.startsWith('글:'));
   const above = pageRow(S.sheet, S.head), joins = flow(S.sheet, S.head, S.roles); // 쪽이 바뀌며 나뉜 글을 잇습니다(pages.js)
+  let club = 0; for (let c = 1; c <= S.sheet.cols; c++) if (!club && isClub(S.sheet.top(c, S.head))) club = c;
+  let term = 0; for (let c = 1; c <= S.sheet.cols; c++) if (!term && !S.roles[c] && /^(?:이수)?학기$/.test(tidy(S.sheet.top(c, S.head)))) term = c;
   let before = null;
   for (const sheet of [S.sheet, ...(S.join ? twins() : [])]) {
     let last = null;
@@ -153,12 +156,12 @@ function collect() {
         const area = kind === BY ? areaOf(who.영역) || '그 밖의 글' : kind;
         const prev = joins.find(sheet, c, r, { key, area, subject: who.과목, own, text });
         if (prev) { joins.add(prev, sheet, c, r, text); continue; }
-        out.push({ id: out.length, parts: [{ sheet, col: c, row: r, from: 0, text }], orig: text, text, area, subject: who.과목, title: [area, who.과목].filter(Boolean).join(' · '), student: { key, label, no, name: who.성명 }, group: `${key}|${area}|${who.과목}|${kind === '그 밖의 글' || kind === '자유학기활동' ? c : ''}`, locked: sheet.locked(c, r) });
+        out.push({ id: out.length, parts: [{ sheet, col: c, row: r, from: 0, text }], orig: text, text, area, subject: who.과목, club: club ? sheet.top(club, r).trim() : '', term: term ? sheet.top(term, r).trim() : '', who, title: [area, who.과목].filter(Boolean).join(' · '), student: { key, label, no, name: who.성명 }, group: `${key}|${area}|${who.과목}|${kind === '그 밖의 글' || kind === '자유학기활동' ? c : ''}`, locked: sheet.locked(c, r) });
         joins.put(out.at(-1), sheet, c, r, own);
       }
     }
   }
-  return out;
+  return out.map(trimEdges);
 }
 
 // ---------- 3. 점검 결과 ----------
@@ -249,7 +252,7 @@ function drawRec(rec) {
       const count = () => { const k = bytes(area.value); meter.textContent = size(k); meter.className = `size ${limit && k > limit ? 'over' : ''}`; };
       area.oninput = count; count();
       const close = (text) => { S.view.edit = null; if (text != null) { rec.text = text; S.saved = false; forget(rec); recheck(); draw(); } else paint(); };
-      parts.push(el('div', { class: 'edit' }, area, el('div', { class: 'row' }, btn('고친 글 쓰기', () => close(area.value.replace(/\r\n?/g, '\n')), 'btn main small'), btn('그만두기', () => close(null), 'btn small'), rec.text !== rec.orig ? btn('처음 글로 되돌리기', () => close(rec.orig), 'btn small') : '', meter)));
+      parts.push(el('div', { class: 'edit' }, area, el('div', { class: 'row' }, btn('고친 글 쓰기', () => close(area.value.replace(/\r\n?/g, '\n').trim()), 'btn main small'), btn('그만두기', () => close(null), 'btn small'), rec.text !== rec.orig ? btn('처음 글로 되돌리기', () => close(rec.orig), 'btn small') : '', meter)));
       box.replaceChildren(...parts); area.focus(); return;
     }
     if (rec.parts.length > 1) parts.push(el('p', { class: 'hint' }, `쪽이 바뀌며 나뉜 글 ${rec.parts.length}칸을 이어서 봤습니다. 이은 곳의 띄어쓰기를 확인해 주세요.`));
@@ -285,21 +288,35 @@ const changed = () => S.records.map((rec) => ({ rec, text: result(rec) })).filte
 function drawSave() {
   const list = changed(), left = remain().filter((i) => i.level === 'must' && !S.picked.has(i.id)).length;
   $('#save').replaceChildren(
-    el('p', {}, list.length ? `글 ${num(list.length)}칸을 고친 새 파일을 만듭니다. 올린 파일은 그대로 있습니다.` : S.book.pdf ? '아직 고친 것이 없습니다. 지금 내려받으면 PDF의 표를 그대로 옮긴 엑셀이 됩니다.' : '아직 고친 것이 없습니다. 위에서 반영할 것에 체크하거나 직접 고쳐 주세요.'),
+    el('p', {}, list.length ? `글 ${num(list.length)}칸을 고친 새 파일을 만듭니다. 올린 파일은 그대로 있습니다.` : '아직 고친 것이 없습니다. 지금 내려받으면 올린 글이 그대로 들어갑니다.'),
+    el('p', { class: 'hint' }, "나이스에 붙여 넣을 때는 '나이스 붙여넣기용'을 받습니다. 영역마다 시트가 나뉘고 학생의 글이 한 칸에 들어 있어, 내용 칸을 복사해 붙여 넣으면 됩니다. 글 앞뒤의 빈칸은 빼고, 글 가운데의 줄바꿈은 빈칸으로 바꿉니다."),
     left ? el('p', { class: 'hint' }, `꼭 고칠 것 ${num(left)}건이 남아 있습니다. 남은 채로도 내려받을 수 있습니다.`) : '',
     el('label', { class: 'check row' }, el('input', { type: 'checkbox', checked: S.log !== false, onchange: (e) => { S.log = e.target.checked; } }), "무엇을 고쳤는지 적은 '점검 기록' 시트도 넣기"),
-    el('div', { class: 'row' }, el('button', { type: 'button', class: 'btn main', disabled: !list.length && !S.book.pdf, onclick: saveFile }, list.length || !S.book.pdf ? '고친 엑셀 내려받기' : '엑셀로 내려받기')));
+    el('div', { class: 'row' }, btn('나이스 붙여넣기용 내려받기', () => saveFile(true), 'btn main'), el('button', { type: 'button', class: 'btn', disabled: !list.length && !S.book.pdf, onclick: () => saveFile(false) }, S.book.pdf ? 'PDF 표 모양으로 내려받기' : '올린 양식 그대로 내려받기')));
 }
-async function saveFile() {
+// 영역마다 시트 하나, 글마다 한 줄. 내용 칸만 복사하면 됩니다
+function pasteSheets() {
+  const areas = new Map(), left = new Map();
+  for (const rec of S.records) if (result(rec).trim()) { if (!areas.has(rec.area)) areas.set(rec.area, []); areas.get(rec.area).push(rec); }
+  for (const i of remain()) if (i.level === 'must' && !S.picked.has(i.id)) { if (!left.has(i.rec)) left.set(i.rec, new Set()); left.get(i.rec).add(i.type); }
+  return [...areas].map(([area, recs]) => {
+    const limit = R.areas[area], cols = [['학번', 10, (r) => r.who.학번], ['학년', 6, (r) => r.who.학년], ['반', 6, (r) => r.who.반], ['번호', 6, (r) => r.who.번호], ['성명', 10, (r) => r.who.성명], ['학기', 6, (r) => r.term], ['과목', 12, (r) => r.subject], ['동아리명', 18, (r) => (area === '동아리활동' ? r.club : '')]].filter(([, , get]) => recs.some((r) => get(r)));
+    const rows = [[...cols.map(([name]) => name), '내용', '바이트', '확인']];
+    for (const rec of recs) { const text = result(rec).trim().replace(/\s*\n\s*/g, ' '), n = bytes(text); rows.push([...cols.map(([, , get]) => get(rec) || ''), text, limit ? `${num(n)} / ${num(limit)}` : num(n), [text !== rec.orig.replace(/\s*\n\s*/g, ' ') ? '고침' : '', left.has(rec) ? `꼭 고칠 것 남음: ${[...left.get(rec)].join(', ')}` : ''].filter(Boolean).join('. ')]); }
+    return { name: area, rows, widths: [...cols.map(([, w]) => w), 90, 14, 24] };
+  });
+}
+async function saveFile(paste) {
   say();
   try {
     const list = changed(), log = [['학번', '성명', '영역', '고친 종류', '처음 글', '고친 글', '까닭']];
     for (const { rec, text } of list) { const used = chosen(rec), hand = rec.text !== rec.orig; log.push([rec.student.no, rec.student.name, rec.title, [...new Set([...(hand ? ['직접 고침'] : []), ...used.map((i) => i.type)])].join(', '), rec.orig, text, [...new Set(used.map((i) => i.why))].join(' ')]); }
     // PDF는 새 엑셀로 만들므로, 고치지 않은 글도 나뉜 칸을 하나로 모읍니다
     const rest = S.book.pdf ? S.records.filter((r) => r.parts.length > 1 && !list.some((x) => x.rec === r)).map((rec) => ({ rec, text: rec.orig })) : [];
-    const blob = await S.book.save([...list, ...rest].flatMap(({ rec, text }) => split(rec, text, S.book.pdf)), S.log === false || log.length < 2 ? null : log);
+    const note = S.log === false || log.length < 2 ? null : log;
+    const blob = paste ? await makeBook([...pasteSheets(), ...(note ? [{ name: '점검 기록', rows: note, widths: [10, 10, 16, 16, 50, 50, 50] }] : [])]) : await S.book.save([...list, ...rest].flatMap(({ rec, text }) => split(rec, text, S.book.pdf)), note);
     const m = /^(.*?)(\.xls[xm]|\.pdf)?$/i.exec(S.book.name);
-    download(blob, `${m[1]}_점검반영${S.book.pdf ? '.xlsx' : m[2] || '.xlsx'}`);
+    download(blob, paste ? `${m[1]}_나이스붙여넣기.xlsx` : `${m[1]}_점검반영${S.book.pdf ? '.xlsx' : m[2] || '.xlsx'}`);
     S.saved = true;
   } catch (e) { say(e.message || '파일을 만들지 못했습니다.'); }
 }

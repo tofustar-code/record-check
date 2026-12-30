@@ -7,10 +7,19 @@
 const enc = new TextEncoder();
 export const bytes = (s) => enc.encode(s).length; // 한글 3, 영문·숫자·빈칸·줄바꿈 1
 // 나이스 출력물은 동아리활동 한 칸에 '(동아리명) 글'이 여러 개 들어 있습니다. 동아리마다 나눕니다. 이름은 나이스가 붙이는 것이라 글자 수에 넣지 않습니다.
+// 이름으로 보는 것: 글이나 문단의 맨 앞 '(이름)', 문장 뒤의 '(이름)(34시간)', 어디에 있든 '(이름 : 자율동아리)'와 '(이름 : 방과후학교스포츠클럽)'
+const KIND = /[:：]\s*[가-힣\s]*(?:동아리|스포츠\s?클럽|방과\s?후\s?학교)\s*$/;
+function clubHeads(s) {
+  const out = [];
+  for (const m of s.matchAll(/\(((?:[^()\n]|\([^()\n]*\)){1,80})\)(\s*\(\s*\d+\s*시간[^()\n]*\))?[ \t]*/g)) {
+    const before = s.slice(0, m.index), name = m[1];
+    if (!/[A-Za-z가-힣]/.test(name) || /^\s*\d+\s*시간/.test(name)) continue;
+    if (!before.trim() || KIND.test(name) || (m[2] && /[.!?\n]\s*$/.test(before)) || /(?:\n\s*|[.)]\s*)\n\s*$/.test(before)) out.push({ start: m.index, end: m.index + m[0].length, name: name.trim(), at: m.index + 1, size: name.length });
+  }
+  return out;
+}
 export function clubEntries(s) {
-  const rx = /^[ \t]*\(([^()\n]*(?:\([^()\n]*\)[^()\n]*)*)\)(?:\s*\(\s*\d+\s*시간\s*\))?[ \t]*/gm;
-  const heads = [...s.matchAll(rx)].filter((m) => /[A-Za-z가-힣]/.test(m[1]) && (!s.slice(0, m.index).trim() || /(?:\n\s*|[.)]\s*)\n\s*$/.test(s.slice(0, m.index))));
-  const out = heads.map((m, i) => ({ name: m[1].trim(), text: s.slice(m.index + m[0].length, heads[i + 1]?.index ?? s.length).trim() })), first = s.slice(0, heads[0]?.index ?? s.length).trim();
+  const heads = clubHeads(s), out = heads.map((h, i) => ({ name: h.name, text: s.slice(h.end, heads[i + 1]?.start ?? s.length).trim() })), first = s.slice(0, heads[0]?.start ?? s.length).trim();
   return first ? [{ name: '', text: first }, ...out] : out;
 }
 export const sizeOf = (area, s) => (area === '동아리활동' ? clubEntries(s).reduce((n, e) => n + bytes(e.text), 0) : bytes(s));
@@ -50,6 +59,23 @@ export function sentences(s) {
   return out;
 }
 
+// 끝맺음과 같은 문장을 볼 문장들. 동아리명은 문장에서 빼고, 동아리마다 따로 봅니다.
+//   last: 그 글(동아리)의 마지막 문장, final: 칸 전체의 마지막, name: 동아리 소개처럼 문장이 아닌 것(마침표도, 겹침도 보지 않음)
+const mieum = (s) => { const c = s.charCodeAt(s.length - 1) - 0xac00; return c >= 0 && c <= 11171 && c % 28 === 16; };
+function units(rec) {
+  const s = rec.text, club = rec.area === '동아리활동', heads = club ? clubHeads(s) : [], out = [];
+  const spans = [{ from: 0, to: heads[0]?.start ?? s.length, name: '' }, ...heads.map((h, i) => ({ from: h.end, to: heads[i + 1]?.start ?? s.length, name: h.name }))];
+  for (const p of spans) {
+    const list = sentences(s.slice(p.from, p.to)), intro = /자율\s?동아리\s*$/.test(p.name);
+    list.forEach((x, i) => {
+      const open = !/[.!?]$/.test(x.text), alone = club && list.length === 1 && (!mieum(x.text) || /(?:모임|프로그램|팀)$/.test(x.text)) && !/[다요까]$/.test(x.text);
+      out.push({ text: x.text, start: x.start + p.from, end: x.end + p.from, last: i === list.length - 1, name: intro || (open && (alone || /(?:동아리|클럽|방과\s?후\s?학교)$/.test(x.text))) });
+    });
+  }
+  if (out.length) out.at(-1).final = true;
+  return out;
+}
+
 // ---------- 동아리명 ----------
 // 동아리 이름에 든 '방과후'나 영문은 고칠 것이 아니므로 점검하지 않습니다.
 // 이름으로 보는 것: '(이름)(34시간)', 동아리활동 글의 맨 앞 '(이름)'과 '이름(34시간)', 동아리명 열(rec.club), 그리고 이렇게 찾은 이름이 다시 나온 곳
@@ -61,6 +87,7 @@ const softly = (type, word) => type === '영문·줄임말' || type === '방과�
 function namesIn(rec) {
   const out = [];
   for (const [rx, areas] of CLUB_AT) if (areas.includes(rec.area)) for (const m of rec.text.matchAll(rx)) if (m[1].length <= 50 && /[A-Za-z가-힣]/.test(m[1])) { const start = m.index + m[0].indexOf(m[1]); out.push({ start, end: start + m[1].length, name: m[1] }); }
+  if (rec.area === '동아리활동') for (const h of clubHeads(rec.text)) if (!out.some((o) => o.start === h.at)) out.push({ start: h.at, end: h.at + h.size, name: h.name });
   return out;
 }
 function clubNames(records) {
@@ -97,14 +124,14 @@ function inText(rec, R, names) {
   for (const m of s.matchAll(/[A-Za-z][A-Za-z'’ .-]*[A-Za-z]|[A-Za-z]/g)) if (!m[0].split(/[^A-Za-z]+/).every((x) => ok.has(x.toLowerCase()))) add({ type: '영문·줄임말', level: 'look', why: '한글로 적는 것이 원칙입니다. 외국인 이름, 책 제목과 저자, 단위, 널리 쓰는 말은 그대로 둘 수 있습니다.', src: R.englishSrc }, m.index, m.index + m[0].length, null);
 
   if (!R.noEnding.includes(rec.area)) {
-    const list = sentences(s);
-    list.forEach((x, i) => {
+    units(rec).forEach((x) => {
+      if (x.name) return; // 동아리명과 동아리 소개에는 마침표를 찍지 않습니다
       const w = { type: '문장 끝맺음', level: 'look', src: R.endingSrc }, body = x.text.replace(/[.!?]+$/, ''), stop = x.start + body.length;
-      if (/^\s*\([^()\n]*자율\s?동아리\s*\)/.test(s.slice(s.lastIndexOf('\n', x.start - 1) + 1))) return; // 자율동아리는 이름과 짧은 소개만 적습니다
+
       const e = R.endings.find(([a]) => body.endsWith(a));
       if (e) add({ ...w, why: "끝을 '~함', '~임' 같은 명사형으로 맺습니다." }, stop - e[0].length, stop, e[1]);
       else if (/[가-힣](?:다|요|까)$/.test(body)) add({ ...w, why: "끝을 '~함', '~임' 같은 명사형으로 맺습니다." }, stop - 2, stop, null);
-      else if (!rec.open && i === list.length - 1 && x.text === body && /[가-힣]$/.test(body)) add({ ...w, why: '마지막 문장에 마침표가 없습니다.' }, stop - 1, stop, `${body.at(-1)}.`);
+      else if (x.last && !(rec.open && x.final) && x.text === body && /[가-힣]$/.test(body)) add({ ...w, why: '마지막 문장에 마침표가 없습니다.' }, stop - 1, stop, `${body.at(-1)}.`);
     });
   }
   // 겹친 곳은 하나만: 꼭 고칠 것, 바꿀 말이 있는 것, 긴 것 순서로 남깁니다
@@ -124,7 +151,8 @@ export function check(records, R) {
     if (!groups.has(rec.group)) groups.set(rec.group, []);
     groups.get(rec.group).push(rec);
     if (R.noEnding.includes(rec.area)) continue;
-    for (const x of sentences(rec.text)) {
+    for (const x of units(rec)) {
+      if (x.name) continue; // 같은 동아리에 든 학생끼리는 이름과 소개가 같은 것이 맞습니다
       const k = key(x.text);
       if (k.length < 12) continue;
       if (!seen.has(k)) seen.set(k, []);

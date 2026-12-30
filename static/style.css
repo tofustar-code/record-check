@@ -61,6 +61,10 @@ input[type=checkbox] { width: 20px; height: 20px; margin: 3px 0 0; accent-color:
 table { width: 100%; border-collapse: collapse; }
 th, td { padding: 8px 10px; border-bottom: 1px solid var(--line); text-align: left; vertical-align: middle; }
 th { color: var(--muted); font-size: 15px; font-weight: 600; }
+.sizes th, .sizes td { white-space: nowrap; } .sizes td, .sizes thead th + th { text-align: right; font-variant-numeric: tabular-nums; }
+.sizes th small { display: block; font-size: 14px; font-weight: 400; } .sizes tbody th { color: var(--ink); font-size: 16px; }
+.sizes .over { color: var(--must); font-weight: 700; } .sizes .empty { color: var(--look); }
+.acts { display: flex; flex-wrap: wrap; gap: 8px; }
 td.peek { color: var(--muted); font-size: 15px; }
 td select { width: 100%; min-width: 190px; }
 tr.off select { color: var(--muted); }

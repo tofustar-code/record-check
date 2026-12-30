@@ -1,9 +1,9 @@
 // 화면: 올리기 → 열 확인 → 고칠 곳 → 내려받기. 저장소(localStorage)와 서버를 쓰지 않습니다.
-import { colName, download, make, makeBook, open } from './excel.js?v=20261230c';
-import { flow, pageRow, split, trimEdges } from './pages.js?v=20261230c';
-import { apply, bytes, check, clubEntries, sizeOf } from './check.js?v=20261230c';
-import { YEARS } from './rules/index.js?v=20261230c';
-import { SAMPLE, WIDTHS } from './sample.js?v=20261230c';
+import { colName, download, make, makeBook, open } from './excel.js?v=20261230d';
+import { flow, pageRow, split, trimEdges } from './pages.js?v=20261230d';
+import { apply, bytes, check, clubEntries, sizeOf } from './check.js?v=20261230d';
+import { YEARS } from './rules/index.js?v=20261230d';
+import { SAMPLE, WIDTHS } from './sample.js?v=20261230d';
 
 const $ = (s) => document.querySelector(s);
 function el(tag, props = {}, ...kids) {
@@ -28,7 +28,7 @@ async function load(file) {
   say();
   try {
     // PDF를 읽는 코드는 PDF를 올렸을 때만 받습니다
-    const pdf = /\.pdf$/i.test(file.name), book = pdf ? await (await import('./pdf.js?v=20261230c')).open(file) : await open(file);
+    const pdf = /\.pdf$/i.test(file.name), book = pdf ? await (await import('./pdf.js?v=20261230d')).open(file) : await open(file);
     S = { book, sheet: book.sheets[0], roles: [], head: 1, join: true, records: null, picked: new Set(), passed: new Set(), saved: true };
     $('#again').hidden = false; $('#s3').hidden = $('#s4').hidden = true;
     guess(); drawColumns();
@@ -217,7 +217,7 @@ function drawSummary() {
   const list = remain(), count = (f) => list.filter(f).length, types = new Map();
   for (const i of list) { const t = types.get(i.type) || { n: 0, must: false }; t.n++; t.must ||= i.level === 'must'; types.set(i.type, t); }
   const chip = (label, n, on, click, cls = '') => el('button', { type: 'button', class: `chip ${cls}`, 'aria-pressed': String(on), onclick: click }, `${label} `, el('b', {}, num(n)));
-  const set = (o) => { Object.assign(S.view, { show: PAGE }, o); draw(); }, v = S.view;
+  const set = (o) => { Object.assign(S.view, { show: PAGE }, o); if (S.view.mode === 'size') S.view.mode = 'student'; draw(); }, v = S.view;
   const people = new Set(S.records.map((r) => r.student.key)).size;
   $('#summary').replaceChildren(
     el('p', { class: 'total' }, el('span', {}, '모두 ', el('b', {}, num(list.length)), '건'), el('span', { class: 'must' }, '꼭 고칠 것 ', el('b', {}, num(count((i) => i.level === 'must')))), el('span', { class: 'look' }, '살펴볼 것 ', el('b', {}, num(count((i) => i.level === 'look'))))),
@@ -229,10 +229,43 @@ function drawSummary() {
 function drawTools() {
   const v = S.view, sure = remain().filter((i) => i.sure && !S.picked.has(i.id)), any = S.picked.size;
   const mode = (m, t) => el('button', { type: 'button', class: 'chip', 'aria-pressed': String(v.mode === m), onclick: () => { v.mode = m; v.show = PAGE; draw(); } }, t);
-  $('#tools').replaceChildren(mode('student', '학생별로 보기'), mode('type', '항목별로 보기'),
+  $('#tools').replaceChildren(mode('student', '학생별로 보기'), mode('type', '항목별로 보기'), mode('size', '분량 표'),
     el('input', { type: 'search', placeholder: '학번이나 이름 찾기', 'aria-label': '학번이나 이름 찾기', value: v.q, oninput: (e) => { v.q = e.target.value.trim(); v.show = PAGE; drawList(); } }),
     el('button', { type: 'button', class: 'btn small', disabled: !sure.length, title: '날짜 지우기, 활동 이름, 빈칸, 오탈자처럼 바꿀 말이 분명한 것입니다', onclick: () => { pick(sure, true); draw(); } }, `바꿀 말이 분명한 것 모두 체크 (${num(sure.length)})`),
-    any ? btn(`체크 모두 풀기 (${num(any)})`, () => { S.picked.clear(); draw(); }, 'btn small') : '');
+    any ? btn(`체크 모두 풀기 (${num(any)})`, () => { S.picked.clear(); draw(); }, 'btn small') : '',
+    S.passed.size ? btn(`'문제없음' 모두 되돌리기 (${num(S.passed.size)})`, () => { S.passed.clear(); draw(); }, 'btn small') : '');
+}
+// 학생마다 영역별로 몇 바이트를 썼는지. 비었거나 넘친 칸을 한눈에 봅니다
+function drawSizes(box, more) {
+  const v = S.view, people = new Map(), cols = new Map();
+  for (const rec of S.records) {
+    const { key, label } = rec.student, n = sizeOf(rec.area, result(rec)), t = rec.title;
+    if (!people.has(key)) people.set(key, { label, cells: new Map() });
+    const cells = people.get(key).cells; cells.set(t, (cells.get(t) || 0) + n);
+    if (!cols.has(t)) cols.set(t, R.areas[rec.area] || 0);
+  }
+  const all = [...people.values()], list = all.filter((p) => !v.q || p.label.includes(v.q));
+  const mean = (t) => { const x = all.map((p) => p.cells.get(t)).filter(Boolean); return x.length ? Math.round(x.reduce((a, b) => a + b, 0) / x.length) : 0; };
+  const cell = (p, [t, limit]) => { const n = p.cells.get(t); return el('td', { class: n && limit && n > limit ? 'over' : n ? '' : 'empty' }, n ? num(n) : n === 0 ? '없음' : '-'); };
+  box.replaceChildren(el('p', { class: 'hint' }, '쓴 바이트입니다. 체크한 것과 직접 고친 것을 반영했습니다. 붉은 숫자는 한도를 넘은 것입니다. 평균은 글이 있는 학생만 셉니다.'),
+    el('div', { class: 'scroll' }, el('table', { class: 'sizes' }, el('thead', {}, el('tr', {}, el('th', {}, '학생'), [...cols].map(([t, limit]) => el('th', {}, t, el('small', {}, `평균 ${num(mean(t))}${limit ? ` / 한도 ${num(limit)}` : ''}`))))),
+      el('tbody', {}, list.slice(0, v.show).map((p) => el('tr', {}, el('th', {}, p.label), [...cols].map((c) => cell(p, c))))))), more(list.length, '명'));
+}
+
+// ---------- 복사 ----------
+const flat = (s) => s.trim().replace(/\s*\n\s*/g, ' ');
+const entries = (rec, s) => (rec.area === '동아리활동' ? clubEntries(s) : [{ name: '', text: s }]); // 나이스에는 동아리마다 따로 넣습니다
+async function copy(text, b) {
+  let ok = true;
+  try { await navigator.clipboard.writeText(text); } catch {
+    const t = el('textarea', { value: text }); document.body.append(t); t.select(); ok = document.execCommand('copy'); t.remove(); b.focus({ preventScroll: true });
+  }
+  const was = b.dataset.name || (b.dataset.name = b.textContent); b.textContent = ok ? '복사했습니다' : '복사하지 못했습니다';
+  clearTimeout(b.timer); b.timer = setTimeout(() => { b.textContent = was; }, 1500);
+}
+function copyButtons(rec) {
+  const list = entries(rec, result(rec)).filter((e) => e.text.trim());
+  return list.map((e) => { const b = btn(list.length > 1 ? `${e.name.split(/\s*[:：]/)[0] || '앞 글'} 복사` : '글 복사', () => copy(flat(e.text), b), 'btn small'); return b; });
 }
 
 // 고칠 곳 한 줄. redraw: 바뀐 뒤 다시 그릴 부분
@@ -280,7 +313,7 @@ function drawRec(rec) {
     if (rec.parts.length > 1) parts.push(el('p', { class: 'hint' }, `쪽이 바뀌며 나뉜 글 ${rec.parts.length}칸을 이어서 봤습니다. 이은 곳의 띄어쓰기를 확인해 주세요.`));
     if (rec.text) parts.push(painted(rec, all));
     parts.push(el('ul', { class: 'issues' }, all.length ? all.map((i) => line(i, refresh)) : el('li', { class: 'hint' }, '남은 것이 없습니다.')));
-    if (!rec.locked) parts.push(btn('직접 고치기', () => { S.view.edit = rec.id; paint(); }, 'btn small'));
+    parts.push(el('div', { class: 'row' }, rec.locked ? '' : btn('직접 고치기', () => { S.view.edit = rec.id; paint(); }, 'btn small'), copyButtons(rec)));
     box.replaceChildren(...parts);
   };
   paint();
@@ -289,6 +322,7 @@ function drawRec(rec) {
 function drawList() {
   const v = S.view, hits = remain().filter(matches), box = $('#list');
   const more = (total, unit) => (total > v.show ? btn(`${num(total - v.show)}${unit} 더 보기`, () => { v.show += PAGE; drawList(); }, 'btn more') : '');
+  if (v.mode === 'size') return drawSizes(box, more);
   if (!hits.length) return box.replaceChildren(el('p', { class: 'none' }, remain().length ? '고른 조건에 맞는 것이 없습니다.' : '규칙에 걸린 것이 없습니다. 규칙에 없는 내용은 찾지 못하니 기재요령과 함께 한 번 더 읽어 주세요.'));
   if (v.mode === 'student') {
     const people = new Map(), recs = new Set(hits.map((i) => i.rec));
@@ -300,7 +334,7 @@ function drawList() {
   const sorted = [...groups.values()].sort((a, b) => (b[0].level === 'must') - (a[0].level === 'must') || b.length - a.length);
   box.replaceChildren(...sorted.slice(0, v.show).map((list) => {
     const can = list.filter((i) => i.fix != null), allOn = can.length && can.every((i) => S.picked.has(i.id)), short = list[0].found.trim().slice(0, 30);
-    return el('section', { class: 'group' }, el('header', {}, el('span', {}, `${list[0].type}${short && !/같은 문장|되풀이/.test(list[0].type) ? ` · ${short}` : ''} (${num(list.length)}건)`), can.length ? btn(allOn ? '모두 풀기' : '모두 체크', () => { pick(can, !allOn); draw(); }, 'btn small') : ''),
+    return el('section', { class: 'group' }, el('header', {}, el('span', {}, `${list[0].type}${short && !/같은 문장|되풀이/.test(list[0].type) ? ` · ${short}` : ''} (${num(list.length)}건)`), el('span', { class: 'acts' }, can.length ? btn(allOn ? '모두 풀기' : '모두 체크', () => { pick(can, !allOn); draw(); }, 'btn small') : '', btn('모두 문제없음', () => { for (const i of list) { S.passed.add(i.id); S.picked.delete(i.id); } draw(); }, 'btn small'))),
       el('ul', { class: 'issues' }, list.slice(0, 100).map((i) => line(i, draw, true)), list.length > 100 ? el('li', { class: 'hint' }, `나머지 ${num(list.length - 100)}건은 학생별로 보기에서 볼 수 있습니다.`) : ''));
   }), more(sorted.length, '묶음'));
 }
@@ -323,12 +357,11 @@ function pasteSheets() {
   for (const i of remain()) if (i.level === 'must' && !S.picked.has(i.id)) { if (!left.has(i.rec)) left.set(i.rec, []); left.get(i.rec).push(i); }
   return [...areas].map(([area, recs]) => {
     const limit = R.areas[area], cols = [['학번', 10, (r) => r.who.학번], ['학년', 6, (r) => r.who.학년], ['반', 6, (r) => r.who.반], ['번호', 6, (r) => r.who.번호], ['성명', 10, (r) => r.who.성명], ['학기', 6, (r) => r.term], ['과목', 12, (r) => r.subject], ].filter(([, , get]) => recs.some((r) => get(r))), clubs = area === '동아리활동' && recs.some((r) => r.club || clubEntries(result(r)).some((e) => e.name));
-    const rows = [[...cols.map(([name]) => name), ...(clubs ? ['동아리명'] : []), '내용', '바이트', '확인']], flat = (s) => s.trim().replace(/\s*\n\s*/g, ' ');
-    const parts = (rec, s) => (area === '동아리활동' ? clubEntries(s) : [{ name: '', text: s }]);
+    const rows = [[...cols.map(([name]) => name), ...(clubs ? ['동아리명'] : []), '내용', '바이트', '확인']];
     const total = new Map(); for (const r of recs) total.set(r.group, (total.get(r.group) || 0) + sizeOf(area, result(r)));
     for (const rec of recs) {
-      const before = parts(rec, rec.orig).map((e) => flat(e.text)), sum = total.get(rec.group);
-      for (const e of parts(rec, result(rec))) {
+      const before = entries(rec, rec.orig).map((e) => flat(e.text)), sum = total.get(rec.group);
+      for (const e of entries(rec, result(rec))) {
         const text = flat(e.text), n = bytes(text); if (!text) continue; // 이름만 적힌 동아리는 붙여 넣을 글이 없습니다
         const must = [...new Set((left.get(rec) || []).filter((i) => !i.found || e.text.includes(i.found)).map((i) => i.type))];
         rows.push([...cols.map(([, , get]) => get(rec) || ''), ...(clubs ? [e.name || rec.club] : []), text, !limit ? num(n) : sum > n ? `${num(n)} (합계 ${num(sum)} / ${num(limit)})` : `${num(n)} / ${num(limit)}`, [before.includes(text) ? '' : '고침', must.length ? `꼭 고칠 것 남음: ${must.join(', ')}` : ''].filter(Boolean).join('. ')]);

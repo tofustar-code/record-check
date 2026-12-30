@@ -4,8 +4,8 @@
 //
 // 읽는 순서: 객체 찾기 → 쪽마다 글자의 자리와 표의 선 모으기 → 선으로 둘러싸인 칸에 글자 넣기
 // 읽지 못하는 것: 암호가 걸린 파일, 사진으로 스캔한 파일, 글자 정보가 빠진 파일, 선이 없는 표. 까닭을 알려 주고 멈춥니다.
-import { make } from './excel.js?v=20261230c';
-import { PRINT } from './pages.js?v=20261230c';
+import { make } from './excel.js?v=20261230d';
+import { PRINT } from './pages.js?v=20261230d';
 
 const latin = (b) => { let s = ''; for (let i = 0; i < b.length; i += 32768) s += String.fromCharCode.apply(null, b.subarray(i, i + 32768)); return s; };
 const toBytes = (s) => Uint8Array.from(s, (c) => c.charCodeAt(0));

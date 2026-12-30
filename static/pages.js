@@ -7,7 +7,8 @@ const done = (s) => /[.!?]["'”’)\]]*\s*$/.test(s); // 문장이 끝났는지
 const nounEnd = (s) => { const c = s.trimEnd().charCodeAt(s.trimEnd().length - 1) - 0xac00; return c >= 0 && c <= 11171 && c % 28 === 16; };
 const PAGE_NO = /^(?:[-–]?\d{1,4}[-–]?|\d{1,4}\/\d{1,4}|\d{1,4}(?:쪽|페이지)|(?:page|쪽)\d{1,4}(?:\/\d{1,4})?)$/i;
 // 나이스 출력물의 맨 아래 줄: 학교명/출력한 날과 시각/IP/출력한 사람
-export const PRINT = /\/\d{4}[.\-/]\d{1,2}[.\-/]\d{1,2}\.?\d{1,2}:\d{2}(?::\d{2})?\/[\d*xX.:]{5,40}(?:\/|$)/;
+export const PRINT = /[/|]?\d{4}[.\-/]\d{1,2}[.\-/]\d{1,2}\.?\d{1,2}:\d{2}(?::\d{2})?[/|]?[\d*xX]{1,3}(?:[.:][\d*xX]{1,4}){3,7}[/|]?/;
+const PAGE_LINE = /^\d{1,4}\/\d{1,4}(?:\S{2,30}(?:학교|유치원))?$/; // '1 / 10  ○○중학교'
 const printed = (t) => PRINT.test(t) && t.length < 90;
 const ONE_BY_ONE = ['봉사활동 실적', '그 밖의 글']; // 문장으로 적지 않는 글은 잇지 않습니다
 
@@ -17,15 +18,16 @@ export function pageRow(first, head) {
   for (let r = 1; r < head; r++) for (let c = 1; c <= first.cols; c++) { const t = tidy(first.text(c, r)); if (t) top.add(t); }
   return (sheet, r) => {
     const all = []; for (let c = 1; c <= sheet.cols; c++) { const t = tidy(sheet.text(c, r)); if (t) all.push(t); }
-    if (printed(all.join(''))) return true;
+    if (printed(all.join('')) || PAGE_LINE.test(all.join(''))) return true;
     // 번호 하나만 있는 줄은 글이 빈 학생일 수 있어 둘째 칸 뒤에 있을 때만 쪽 번호로 봅니다
     return all.length > 0 && all.every((t) => top.has(t) || PAGE_NO.test(t)) && (all.some((t) => top.has(t)) || (all.length === 1 && !tidy(sheet.text(1, r))) || all.some((t) => /\/|쪽|페이지|page|[-–]/i.test(t)));
   };
 }
 
-export function flow(first, head, roles) {
+// title(열): 그 열의 제목
+export function flow(first, title, roles) {
   const tails = new Map(); let page = 0; // 열마다 마지막으로 적힌 글
-  const terms = []; for (let c = 1; c <= first.cols; c++) if (!roles[c] && /학기|이수|영역|과목|교과|활동명/.test(tidy(first.top(c, head)))) terms.push(c);
+  const terms = []; for (let c = 1; c <= first.cols; c++) if (!roles[c] && /학기|이수|영역|과목|교과|활동명/.test(tidy(title(c)))) terms.push(c);
   const same = (a, b) => terms.every((c) => { const x = tidy(a.sheet.top(c, a.row)), y = tidy(b.sheet.top(c, b.row)); return !x || !y || x === y; });
   return {
     turn() { page++; },
@@ -35,7 +37,8 @@ export function flow(first, head, roles) {
       const t = tails.get(col);
       if (!t || !now.text.trim() || ONE_BY_ONE.includes(now.area) || t.rec.student.key !== now.key || t.rec.area !== now.area || t.rec.subject !== now.subject) return null;
       if (!same(t, { sheet, row })) return null;
-      // 문장이 끝난 자리에서 쪽이 바뀌었으면 같은 칸의 글이 이어진 것입니다. '(이름)(34시간)'으로 시작하면 새 글입니다
+      // 문장이 끝난 자리에서 쪽이 바뀌었으면 같은 칸의 글이 이어진 것입니다. '(동아리명)'이나 '(이름)(34시간)'으로 시작하면 새 글입니다
+      if (done(t.rec.text) && now.area === '동아리활동' && /^\s*\([^()\n]{1,60}\)/.test(now.text)) return null;
       if (done(t.rec.text)) return (!now.own || (t.sheet === sheet && t.page !== page)) && !/^\s*[([][^\n]{1,60}?\d+\s*시간/.test(now.text) ? t.rec : null;
       return !now.own || t.page !== page || !nounEnd(t.rec.text) ? t.rec : null;
     },
@@ -44,7 +47,9 @@ export function flow(first, head, roles) {
       let head = rec.text, tail = text;
       if (/\n\s*$/.test(head) || /^\s*\n/.test(tail) || done(head) || (/\s$/.test(head) && /^\s/.test(tail))) { head = `${head.trimEnd()} `; tail = tail.trimStart(); }
       else if (sheet.spaced?.(col, row) && !/\s$/.test(head)) head += ' '; // 낱말 단위로 줄을 바꾸는 PDF
-      rec.parts.push({ sheet, col, row, from: head.length, text });
+      const from = head.length, skip = text.length - tail.length;
+      if (rec.seams) { if (!/\s$/.test(head) && !/^\s/.test(tail)) rec.seams.push(from); rec.seams.push(...sheet.seams(col, row).map((x) => x + from - skip)); }
+      rec.parts.push({ sheet, col, row, from, text });
       rec.text = rec.orig = head + tail;
       rec.locked ||= sheet.locked(col, row);
       tails.set(col, { rec, sheet, row, page });
@@ -55,6 +60,7 @@ export function flow(first, head, roles) {
 // 글 앞뒤의 빈칸과 줄바꿈은 출력하며 생긴 것이라 점검하지 않습니다. 원래 양식으로 저장할 때만 되돌려 붙입니다(split).
 export function trimEdges(rec) {
   const raw = rec.orig, text = raw.trim(), at = text ? raw.indexOf(text) : 0;
+  if (rec.seams) rec.seams = rec.seams.map((x) => x - at);
   Object.assign(rec, { raw, lead: raw.slice(0, at), tail: raw.slice(at + text.length), orig: text, text });
   return rec;
 }

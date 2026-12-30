@@ -1,9 +1,9 @@
 // 화면: 올리기 → 열 확인 → 고칠 곳 → 내려받기. 저장소(localStorage)와 서버를 쓰지 않습니다.
-import { colName, download, make, makeBook, open } from './excel.js?v=20261230b';
-import { flow, pageRow, split, trimEdges } from './pages.js?v=20261230b';
-import { apply, bytes, check } from './check.js?v=20261230b';
-import { YEARS } from './rules/index.js?v=20261230b';
-import { SAMPLE, WIDTHS } from './sample.js?v=20261230b';
+import { colName, download, make, makeBook, open } from './excel.js?v=20261230c';
+import { flow, pageRow, split, trimEdges } from './pages.js?v=20261230c';
+import { apply, bytes, check, clubEntries, sizeOf } from './check.js?v=20261230c';
+import { YEARS } from './rules/index.js?v=20261230c';
+import { SAMPLE, WIDTHS } from './sample.js?v=20261230c';
 
 const $ = (s) => document.querySelector(s);
 function el(tag, props = {}, ...kids) {
@@ -28,7 +28,7 @@ async function load(file) {
   say();
   try {
     // PDF를 읽는 코드는 PDF를 올렸을 때만 받습니다
-    const pdf = /\.pdf$/i.test(file.name), book = pdf ? await (await import('./pdf.js?v=20261230b')).open(file) : await open(file);
+    const pdf = /\.pdf$/i.test(file.name), book = pdf ? await (await import('./pdf.js?v=20261230c')).open(file) : await open(file);
     S = { book, sheet: book.sheets[0], roles: [], head: 1, join: true, records: null, picked: new Set(), passed: new Set(), saved: true };
     $('#again').hidden = false; $('#s3').hidden = $('#s4').hidden = true;
     guess(); drawColumns();
@@ -81,29 +81,40 @@ function guess() {
   }
   S.head = best; guessRoles();
 }
+// 제목이 두 줄인 양식(나이스 창의적체험활동상황): 번호, 성명은 두 줄을 합친 칸이고 '창의적체험활동' 아래에 '영역', '특기사항'이 있습니다
+function hasSub() {
+  const { sheet, head } = S, r = head + 1; let names = 0, joined = 0;
+  for (let c = 1; c <= sheet.cols; c++) {
+    const t = sheet.text(c, r).trim(); if (t.length > 30) return false;
+    if (t && (roleOf(t) || areaOf(t) || /특기사항|내용/.test(t))) names++;
+    if (!t && roleOf(sheet.top(c, head)) && sheet.top(c, r) === sheet.top(c, head)) joined++;
+  }
+  return names > 0 && joined > 0;
+}
+const title = (sheet, c) => (S.sub && sheet.top(c, S.head + 1)) || sheet.top(c, S.head);
 function guessRoles() {
   const { sheet, head } = S, len = [];
-  S.roles = [];
+  S.roles = []; S.sub = hasSub();
   for (let c = 1; c <= sheet.cols; c++) {
     len[c] = 0;
     for (let r = head + 1; r <= sheet.rows; r++) len[c] = Math.max(len[c], sheet.text(c, r).length);
-    const r = roleOf(sheet.top(c, head)); S.roles[c] = r && !S.roles.includes(r) ? r : '';
+    const r = roleOf(title(sheet, c)); S.roles[c] = r && !S.roles.includes(r) ? r : '';
   }
-  let title = sheet.name; for (let r = 1; r < head; r++) for (let c = 1; c <= sheet.cols; c++) title += ` ${sheet.text(c, r)}`;
+  let about = sheet.name; for (let r = 1; r < head; r++) for (let c = 1; c <= sheet.cols; c++) about += ` ${sheet.text(c, r)}`;
   for (let c = 1; c <= sheet.cols; c++) {
-    if (S.roles[c] || len[c] < 15 || isClub(sheet.top(c, head))) continue;
-    const t = sheet.top(c, head), a = areaOf(t);
-    S.roles[c] = `글:${a || (S.roles.includes('영역') ? BY : S.roles.includes('과목') ? '과목별 세특' : areaOf(title) || '그 밖의 글')}`;
+    const t = title(sheet, c), a = areaOf(t), starts = sheet.text(c, head) || (S.sub && sheet.text(c, head + 1));
+    if (S.roles[c] || len[c] < (t && !starts ? 60 : 15) || isClub(t)) continue; // 합친 제목의 뒤쪽 열에는 희망분야처럼 짧은 말이 듭니다
+    S.roles[c] = `글:${a || (S.roles.includes('영역') ? BY : S.roles.includes('과목') ? '과목별 세특' : areaOf(about) || '그 밖의 글')}`;
   }
 }
-const twins = () => S.book.sheets.filter((s) => s !== S.sheet && Array.from({ length: S.sheet.cols }, (_, i) => i + 1).every((c) => !S.roles[c] || tidy(s.top(c, S.head)) === tidy(S.sheet.top(c, S.head))));
+const twins = () => S.book.sheets.filter((s) => s !== S.sheet && Array.from({ length: S.sheet.cols }, (_, i) => i + 1).every((c) => !S.roles[c] || tidy(title(s, c)) === tidy(title(S.sheet, c))));
 function drawColumns() {
   const { sheet, book } = S, box = $('#columns'), same = twins();
-  const peek = (c) => { for (let r = S.head + 1; r <= sheet.rows; r++) { const t = sheet.text(c, r).trim(); if (t) return t.length > 36 ? `${t.slice(0, 36)}…` : t; } return ''; };
+  const peek = (c) => { for (let r = S.head + (S.sub ? 2 : 1); r <= sheet.rows; r++) { const t = sheet.text(c, r).trim(); if (t) return t.length > 36 ? `${t.slice(0, 36)}…` : t; } return ''; };
   const pick = (label, value, list, on) => el('label', {}, label, el('select', { onchange: (e) => on(e.target.value) }, list.map(([v, t]) => el('option', { value: v, selected: v === value }, t))));
   const rows = [];
   for (let c = 1; c <= sheet.cols; c++) {
-    const name = sheet.top(c, S.head), p = peek(c);
+    const name = title(sheet, c), p = peek(c);
     if (!name && !p) continue;
     const role = S.roles[c] || '', opt = (v, t) => el('option', { value: v, selected: v === role }, t);
     rows.push(el('tr', { class: role ? '' : 'off' }, el('td', {}, name || `${colName(c)}열`), el('td', { class: 'peek' }, p),
@@ -132,19 +143,24 @@ function drawColumns() {
 // ---------- 글 모으기 ----------
 function collect() {
   const out = [], at = (r) => S.roles.indexOf(r), cols = S.roles.map((r, c) => [c, r]).filter(([, r]) => r?.startsWith('글:'));
-  const above = pageRow(S.sheet, S.head), joins = flow(S.sheet, S.head, S.roles); // 쪽이 바뀌며 나뉜 글을 잇습니다(pages.js)
-  let club = 0; for (let c = 1; c <= S.sheet.cols; c++) if (!club && isClub(S.sheet.top(c, S.head))) club = c;
-  let term = 0; for (let c = 1; c <= S.sheet.cols; c++) if (!term && !S.roles[c] && /^(?:이수)?학기$/.test(tidy(S.sheet.top(c, S.head)))) term = c;
+  const above = pageRow(S.sheet, S.head), joins = flow(S.sheet, (c) => title(S.sheet, c), S.roles);
+  // 표 위에 적힌 '1학년 3반'. 반 열이 없을 때 씁니다
+  const classAt = (sheet, r) => { for (let c = 1; c <= sheet.cols; c++) { const m = /^(\d)학년(\d{1,2})반(?:[가-힣]{2,8}:.*)?$/.exec(tidy(sheet.text(c, r))); if (m) return m; } return null; };
+  let room = null; for (let r = 1; r < S.head; r++) room = classAt(S.sheet, r) || room; // 쪽이 바뀌며 나뉜 글을 잇습니다(pages.js)
+  let club = 0; for (let c = 1; c <= S.sheet.cols; c++) if (!club && isClub(title(S.sheet, c))) club = c;
+  let term = 0; for (let c = 1; c <= S.sheet.cols; c++) if (!term && !S.roles[c] && /^(?:이수)?학기$/.test(tidy(title(S.sheet, c)))) term = c;
   let before = null;
   for (const sheet of [S.sheet, ...(S.join ? twins() : [])]) {
     let last = null;
     joins.turn();
     const get = (role, r) => (at(role) > 0 ? sheet.top(at(role), r).trim() : '');
     for (let r = S.head + 1; r <= sheet.rows; r++) {
-      const heads = S.roles.filter((x, c) => x && sheet.text(c, r) && tidy(sheet.text(c, r)) === tidy(S.sheet.top(c, S.head))).length;
+      const heads = S.roles.filter((x, c) => x && sheet.text(c, r) && tidy(sheet.text(c, r)) === tidy(title(S.sheet, c))).length;
       if (heads >= 2 || above(sheet, r)) { joins.turn(); continue; } // 쪽마다 되풀이되는 제목 줄과 쪽 번호
       const id = Object.fromEntries(ROLES.map((k) => [k, get(k, r)])), own = !!(id.학번 || id.성명 || id.번호);
-      const texts = cols.map(([c, role]) => [c, role.slice(2), sheet.text(c, r)]);
+      const texts = cols.map(([c, role]) => [c, role.slice(2), tidy(sheet.text(c, r)) === '희망분야' ? '' : sheet.text(c, r)]); // 진로 희망분야 줄은 점검할 글이 아닙니다
+      const now = !texts.some(([, , t]) => t.trim()) && classAt(sheet, r); if (now) { room = now; joins.turn(); continue; }
+      if (room && own && !id.학번 && at('반') < 0 && (!id.학년 || id.학년 === room[1])) { id.학년 = room[1]; id.반 = room[2]; }
       if (!own && !texts.some(([, , t]) => t.trim())) continue;
       if (!own && !last) last = before; // 시트가 쪽마다 나뉜 파일
       let who = own ? id : last || id; // 이름이 빈 줄은 바로 위 학생에게 이어진 것으로 봅니다
@@ -156,12 +172,18 @@ function collect() {
         const area = kind === BY ? areaOf(who.영역) || '그 밖의 글' : kind;
         const prev = joins.find(sheet, c, r, { key, area, subject: who.과목, own, text });
         if (prev) { joins.add(prev, sheet, c, r, text); continue; }
-        out.push({ id: out.length, parts: [{ sheet, col: c, row: r, from: 0, text }], orig: text, text, area, subject: who.과목, club: club ? sheet.top(club, r).trim() : '', term: term ? sheet.top(term, r).trim() : '', who, title: [area, who.과목].filter(Boolean).join(' · '), student: { key, label, no, name: who.성명 }, group: `${key}|${area}|${who.과목}|${kind === '그 밖의 글' || kind === '자유학기활동' ? c : ''}`, locked: sheet.locked(c, r) });
+        out.push({ id: out.length, parts: [{ sheet, col: c, row: r, from: 0, text }], seams: sheet.seams && [...sheet.seams(c, r)], orig: text, text, area, subject: who.과목, club: club ? sheet.top(club, r).trim() : '', term: term ? sheet.top(term, r).trim() : '', who, title: [area, who.과목].filter(Boolean).join(' · '), student: { key, label, no, name: who.성명 }, group: `${key}|${area}|${who.과목}|${kind === '그 밖의 글' || kind === '자유학기활동' ? c : ''}`, locked: sheet.locked(c, r) });
         joins.put(out.at(-1), sheet, c, r, own);
       }
     }
   }
-  return out.map(trimEdges);
+  // 글이 있는 영역의 빈 줄(쪽이 바뀌며 생긴 것)은 뺍니다
+  const full = new Set(out.filter((r) => r.text.trim()).map((r) => r.group)), list = out.filter((r) => r.text.trim() || !full.has(r.group)).map(trimEdges);
+  // 전체의 일부만 담긴 파일(3 / 10쪽에서 끝남)이면 마지막 글은 잘린 것이므로 마침표를 보지 않습니다
+  const end = list.at(-1), tail = S.join && twins().length ? twins().at(-1) : S.sheet; let page = tail.page || null;
+  for (let r = tail.rows; r > tail.rows - 6 && r > 0 && !page; r--) { let t = ''; for (let c = 1; c <= tail.cols; c++) t += tidy(tail.text(c, r)); page = /^(\d{1,4})\/(\d{1,4})/.exec(t); }
+  if (end && page && +page[1] < +page[2]) end.open = true;
+  return list;
 }
 
 // ---------- 3. 점검 결과 ----------
@@ -183,7 +205,7 @@ function recheck() {
 // 글이 바뀌면 몇 번째 말인지도 달라지므로 그 글의 체크와 '문제없음'은 새로 고르게 합니다
 function forget(rec) { for (const set of [S.picked, S.passed]) for (const k of [...set]) if (k.startsWith(`${rec.id}|`)) set.delete(k); }
 // 체크한 것을 반영해 크기가 한도 안으로 들어오면 '글자 수 초과'는 뺍니다
-const solved = (i) => i.recs && i.recs.reduce((n, r) => n + bytes(result(r)), 0) <= i.limit;
+const solved = (i) => i.recs && i.recs.reduce((n, r) => n + sizeOf(r.area, result(r)), 0) <= i.limit;
 const remain = () => S.issues.filter((i) => !S.passed.has(i.id) && !solved(i));
 const chosen = (rec) => S.issues.filter((i) => i.rec === rec && S.picked.has(i.id) && !S.passed.has(i.id));
 const result = (rec) => apply(rec.text, chosen(rec));
@@ -243,15 +265,15 @@ function painted(rec, issues) {
 function drawRec(rec) {
   const box = el('div', { class: 'rec' });
   const paint = () => {
-    const all = remain().filter((i) => i.rec === rec), limit = R.areas[rec.area], n = bytes(result(rec)), editing = S.view.edit === rec.id;
+    const all = remain().filter((i) => i.rec === rec), limit = R.areas[rec.area], n = sizeOf(rec.area, result(rec)), editing = S.view.edit === rec.id;
     const refresh = () => { const at = [...box.querySelectorAll('input, button')].indexOf(document.activeElement); paint(); const next = [...box.querySelectorAll('input, button')]; next[Math.min(at, next.length - 1)]?.focus({ preventScroll: true }); drawSummary(); drawTools(); drawSave(); };
     const size = (k) => `${num(k)}${limit ? ` / ${num(limit)}` : ''}바이트`;
     const parts = [el('div', { class: 'rec-top' }, el('h3', {}, rec.title, rec.text !== rec.orig ? ' (직접 고침)' : ''), el('span', { class: `size ${limit && n > limit ? 'over' : ''}` }, size(n)))];
     if (editing) {
       const meter = el('span', { class: 'size' }), area = el('textarea', { value: result(rec), 'aria-label': `${rec.student.label} ${rec.title} 고치기` });
-      const count = () => { const k = bytes(area.value); meter.textContent = size(k); meter.className = `size ${limit && k > limit ? 'over' : ''}`; };
+      const count = () => { const k = sizeOf(rec.area, area.value); meter.textContent = size(k); meter.className = `size ${limit && k > limit ? 'over' : ''}`; };
       area.oninput = count; count();
-      const close = (text) => { S.view.edit = null; if (text != null) { rec.text = text; S.saved = false; forget(rec); recheck(); draw(); } else paint(); };
+      const close = (text) => { S.view.edit = null; if (text != null) { rec.text = text; rec.seams = null; S.saved = false; forget(rec); recheck(); draw(); } else paint(); };
       parts.push(el('div', { class: 'edit' }, area, el('div', { class: 'row' }, btn('고친 글 쓰기', () => close(area.value.replace(/\r\n?/g, '\n').trim()), 'btn main small'), btn('그만두기', () => close(null), 'btn small'), rec.text !== rec.orig ? btn('처음 글로 되돌리기', () => close(rec.orig), 'btn small') : '', meter)));
       box.replaceChildren(...parts); area.focus(); return;
     }
@@ -289,7 +311,7 @@ function drawSave() {
   const list = changed(), left = remain().filter((i) => i.level === 'must' && !S.picked.has(i.id)).length;
   $('#save').replaceChildren(
     el('p', {}, list.length ? `글 ${num(list.length)}칸을 고친 새 파일을 만듭니다. 올린 파일은 그대로 있습니다.` : '아직 고친 것이 없습니다. 지금 내려받으면 올린 글이 그대로 들어갑니다.'),
-    el('p', { class: 'hint' }, "나이스에 붙여 넣을 때는 '나이스 붙여넣기용'을 받습니다. 영역마다 시트가 나뉘고 학생의 글이 한 칸에 들어 있어, 내용 칸을 복사해 붙여 넣으면 됩니다. 글 앞뒤의 빈칸은 빼고, 글 가운데의 줄바꿈은 빈칸으로 바꿉니다."),
+    el('p', { class: 'hint' }, "나이스에 붙여 넣을 때는 '나이스 붙여넣기용'을 받습니다. 영역마다 시트가 나뉘고 학생의 글이 한 칸에 들어 있어, 내용 칸을 복사해 붙여 넣으면 됩니다. 동아리활동은 동아리마다 한 줄로 나누고 동아리명을 따로 적습니다. 글 앞뒤의 빈칸은 빼고, 글 가운데의 줄바꿈은 빈칸으로 바꿉니다."),
     left ? el('p', { class: 'hint' }, `꼭 고칠 것 ${num(left)}건이 남아 있습니다. 남은 채로도 내려받을 수 있습니다.`) : '',
     el('label', { class: 'check row' }, el('input', { type: 'checkbox', checked: S.log !== false, onchange: (e) => { S.log = e.target.checked; } }), "무엇을 고쳤는지 적은 '점검 기록' 시트도 넣기"),
     el('div', { class: 'row' }, btn('나이스 붙여넣기용 내려받기', () => saveFile(true), 'btn main'), el('button', { type: 'button', class: 'btn', disabled: !list.length && !S.book.pdf, onclick: () => saveFile(false) }, S.book.pdf ? 'PDF 표 모양으로 내려받기' : '올린 양식 그대로 내려받기')));
@@ -298,12 +320,21 @@ function drawSave() {
 function pasteSheets() {
   const areas = new Map(), left = new Map();
   for (const rec of S.records) if (result(rec).trim()) { if (!areas.has(rec.area)) areas.set(rec.area, []); areas.get(rec.area).push(rec); }
-  for (const i of remain()) if (i.level === 'must' && !S.picked.has(i.id)) { if (!left.has(i.rec)) left.set(i.rec, new Set()); left.get(i.rec).add(i.type); }
+  for (const i of remain()) if (i.level === 'must' && !S.picked.has(i.id)) { if (!left.has(i.rec)) left.set(i.rec, []); left.get(i.rec).push(i); }
   return [...areas].map(([area, recs]) => {
-    const limit = R.areas[area], cols = [['학번', 10, (r) => r.who.학번], ['학년', 6, (r) => r.who.학년], ['반', 6, (r) => r.who.반], ['번호', 6, (r) => r.who.번호], ['성명', 10, (r) => r.who.성명], ['학기', 6, (r) => r.term], ['과목', 12, (r) => r.subject], ['동아리명', 18, (r) => (area === '동아리활동' ? r.club : '')]].filter(([, , get]) => recs.some((r) => get(r)));
-    const rows = [[...cols.map(([name]) => name), '내용', '바이트', '확인']];
-    for (const rec of recs) { const text = result(rec).trim().replace(/\s*\n\s*/g, ' '), n = bytes(text); rows.push([...cols.map(([, , get]) => get(rec) || ''), text, limit ? `${num(n)} / ${num(limit)}` : num(n), [text !== rec.orig.replace(/\s*\n\s*/g, ' ') ? '고침' : '', left.has(rec) ? `꼭 고칠 것 남음: ${[...left.get(rec)].join(', ')}` : ''].filter(Boolean).join('. ')]); }
-    return { name: area, rows, widths: [...cols.map(([, w]) => w), 90, 14, 24] };
+    const limit = R.areas[area], cols = [['학번', 10, (r) => r.who.학번], ['학년', 6, (r) => r.who.학년], ['반', 6, (r) => r.who.반], ['번호', 6, (r) => r.who.번호], ['성명', 10, (r) => r.who.성명], ['학기', 6, (r) => r.term], ['과목', 12, (r) => r.subject], ].filter(([, , get]) => recs.some((r) => get(r))), clubs = area === '동아리활동' && recs.some((r) => r.club || clubEntries(result(r)).some((e) => e.name));
+    const rows = [[...cols.map(([name]) => name), ...(clubs ? ['동아리명'] : []), '내용', '바이트', '확인']], flat = (s) => s.trim().replace(/\s*\n\s*/g, ' ');
+    const parts = (rec, s) => (area === '동아리활동' ? clubEntries(s) : [{ name: '', text: s }]);
+    const total = new Map(); for (const r of recs) total.set(r.group, (total.get(r.group) || 0) + sizeOf(area, result(r)));
+    for (const rec of recs) {
+      const before = parts(rec, rec.orig).map((e) => flat(e.text)), sum = total.get(rec.group);
+      for (const e of parts(rec, result(rec))) {
+        const text = flat(e.text), n = bytes(text); if (!text) continue; // 이름만 적힌 동아리는 붙여 넣을 글이 없습니다
+        const must = [...new Set((left.get(rec) || []).filter((i) => !i.found || e.text.includes(i.found)).map((i) => i.type))];
+        rows.push([...cols.map(([, , get]) => get(rec) || ''), ...(clubs ? [e.name || rec.club] : []), text, !limit ? num(n) : sum > n ? `${num(n)} (합계 ${num(sum)} / ${num(limit)})` : `${num(n)} / ${num(limit)}`, [before.includes(text) ? '' : '고침', must.length ? `꼭 고칠 것 남음: ${must.join(', ')}` : ''].filter(Boolean).join('. ')]);
+      }
+    }
+    return { name: area, rows, widths: [...cols.map(([, w]) => w), ...(clubs ? [24] : []), 90, 18, 24] };
   });
 }
 async function saveFile(paste) {

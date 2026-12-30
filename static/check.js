@@ -6,6 +6,14 @@
 
 const enc = new TextEncoder();
 export const bytes = (s) => enc.encode(s).length; // 한글 3, 영문·숫자·빈칸·줄바꿈 1
+// 나이스 출력물은 동아리활동 한 칸에 '(동아리명) 글'이 여러 개 들어 있습니다. 동아리마다 나눕니다. 이름은 나이스가 붙이는 것이라 글자 수에 넣지 않습니다.
+export function clubEntries(s) {
+  const rx = /^[ \t]*\(([^()\n]*(?:\([^()\n]*\)[^()\n]*)*)\)(?:\s*\(\s*\d+\s*시간\s*\))?[ \t]*/gm;
+  const heads = [...s.matchAll(rx)].filter((m) => /[A-Za-z가-힣]/.test(m[1]) && (!s.slice(0, m.index).trim() || /(?:\n\s*|[.)]\s*)\n\s*$/.test(s.slice(0, m.index))));
+  const out = heads.map((m, i) => ({ name: m[1].trim(), text: s.slice(m.index + m[0].length, heads[i + 1]?.index ?? s.length).trim() })), first = s.slice(0, heads[0]?.index ?? s.length).trim();
+  return first ? [{ name: '', text: first }, ...out] : out;
+}
+export const sizeOf = (area, s) => (area === '동아리활동' ? clubEntries(s).reduce((n, e) => n + bytes(e.text), 0) : bytes(s));
 const escRe = (s) => s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
 
 // ---------- 바꾼 말에 맞춰 조사 고치기 ----------
@@ -77,6 +85,7 @@ function inText(rec, R, names) {
       let start = m.index, end = start + m[0].length;
       if (start === end) continue;
       if (w.skip?.some((k) => { for (let i = s.indexOf(k); i >= 0; i = s.indexOf(k, i + 1)) if (i < end && i + k.length > start) return true; return false; })) continue;
+      if (w.type === '오탈자 후보' && rec.seams?.some((x) => x > start && x < end)) continue; // PDF에서 줄이 바뀐 자리
       if (w.after?.test(s.slice(Math.max(0, start - 20), start))) continue;
       let fix = w.to == null ? null : w.to.replace(/\$(\d)/g, (_, n) => m[n] ?? '');
       if (w.same && fix === m[0]) continue;
@@ -91,10 +100,11 @@ function inText(rec, R, names) {
     const list = sentences(s);
     list.forEach((x, i) => {
       const w = { type: '문장 끝맺음', level: 'look', src: R.endingSrc }, body = x.text.replace(/[.!?]+$/, ''), stop = x.start + body.length;
+      if (/^\s*\([^()\n]*자율\s?동아리\s*\)/.test(s.slice(s.lastIndexOf('\n', x.start - 1) + 1))) return; // 자율동아리는 이름과 짧은 소개만 적습니다
       const e = R.endings.find(([a]) => body.endsWith(a));
       if (e) add({ ...w, why: "끝을 '~함', '~임' 같은 명사형으로 맺습니다." }, stop - e[0].length, stop, e[1]);
       else if (/[가-힣](?:다|요|까)$/.test(body)) add({ ...w, why: "끝을 '~함', '~임' 같은 명사형으로 맺습니다." }, stop - 2, stop, null);
-      else if (i === list.length - 1 && x.text === body && /[가-힣]$/.test(body)) add({ ...w, why: '마지막 문장에 마침표가 없습니다.' }, stop - 1, stop, `${body.at(-1)}.`);
+      else if (!rec.open && i === list.length - 1 && x.text === body && /[가-힣]$/.test(body)) add({ ...w, why: '마지막 문장에 마침표가 없습니다.' }, stop - 1, stop, `${body.at(-1)}.`);
     });
   }
   // 겹친 곳은 하나만: 꼭 고칠 것, 바꿀 말이 있는 것, 긴 것 순서로 남깁니다
@@ -127,8 +137,8 @@ export function check(records, R) {
     if (!written.length) { if (R.needText.includes(area)) whole(list[0], '내용 없음', 'look', '적힌 내용이 없습니다.', '점검 항목'); continue; }
     const joinable = area !== '과목별 세특' || list.every((r) => r.subject), over = (n) => `${n.toLocaleString()}바이트로 ${(n - limit).toLocaleString()}바이트 넘었습니다. 한도는 ${limit.toLocaleString()}바이트입니다.`;
     if (!limit) continue;
-    const big = written.filter((r) => bytes(r.text) > limit), sum = written.reduce((n, r) => n + bytes(r.text), 0);
-    if (big.length) for (const r of big) whole(r, '글자 수 초과', 'must', over(bytes(r.text)), R.areasSrc, { recs: [r], limit });
+    const big = written.filter((r) => sizeOf(area, r.text) > limit), sum = written.reduce((n, r) => n + sizeOf(area, r.text), 0);
+    if (big.length) for (const r of big) whole(r, '글자 수 초과', 'must', over(sizeOf(area, r.text)), R.areasSrc, { recs: [r], limit });
     else if (written.length > 1 && joinable && sum > limit) whole(written.at(-1), '글자 수 초과', 'must', `한 해 기준입니다. 이 학생의 ${area} ${written.length}칸을 더하면 ${over(sum)}`, R.areasSrc, { recs: written, limit });
   }
   // 같은 문장

@@ -4,8 +4,8 @@
 //
 // 읽는 순서: 객체 찾기 → 쪽마다 글자의 자리와 표의 선 모으기 → 선으로 둘러싸인 칸에 글자 넣기
 // 읽지 못하는 것: 암호가 걸린 파일, 사진으로 스캔한 파일, 글자 정보가 빠진 파일, 선이 없는 표. 까닭을 알려 주고 멈춥니다.
-import { make } from './excel.js?v=20261230b';
-import { PRINT } from './pages.js?v=20261230b';
+import { make } from './excel.js?v=20261230c';
+import { PRINT } from './pages.js?v=20261230c';
 
 const latin = (b) => { let s = ''; for (let i = 0; i < b.length; i += 32768) s += String.fromCharCode.apply(null, b.subarray(i, i + 32768)); return s; };
 const toBytes = (s) => Uint8Array.from(s, (c) => c.charCodeAt(0));
@@ -249,7 +249,7 @@ function unprint(glyphs) {
   }
   for (const row of [...runs, ...rows]) {
     const all = row.all.filter((g) => !gone.has(g));
-    if (all.filter((g) => g.u === '/').length < 3) continue;
+    if (!all.some((g) => g.u.includes(':'))) continue;
     const line = []; // 겹쳐 쓴 글자는 하나로 묶습니다
     for (const g of all.sort((a, b) => a.x - b.x)) { const p = line.at(-1); if (p && p[0].u === g.u && Math.abs(p[0].x - g.x) < g.size * 0.15) p.push(g); else line.push([g]); }
     let text = ''; const owner = []; line.forEach((q, i) => { for (const c of q[0].u) { text += c; owner.push(i); } });
@@ -292,7 +292,7 @@ function linesOf(glyphs) {
       text += g.u; end = Math.max(end ?? g.to, g.to); last = g;
     }
     const ink = l.all.filter((g) => g.u.trim()); if (!ink.length) return null;
-    return { text, end: Math.max(...ink.map((g) => g.to)), first: ink[0].to - ink[0].x };
+    return { text, y: l.y, size: l.size, end: Math.max(...ink.map((g) => g.to)), first: ink[0].to - ink[0].x };
   }).filter(Boolean);
 }
 // 줄이 바뀐 곳: 다음 글자가 들어갈 자리가 남았는데 줄을 바꿨으면 낱말 사이이므로 빈칸을 넣습니다.
@@ -303,10 +303,16 @@ function byWord(cells, edge) {
   for (const { lines } of cells) for (let i = 1; i < lines.length; i++) if (!/[.!?,\s]$/.test(lines[i - 1].text)) { all++; if (roomy(lines[i - 1], lines[i], edge)) wide++; }
   return all > 0 && wide / all > 0.2;
 }
-function joinLines(lines, edge, words) {
+// seams: 빈칸이 있었는지 알 수 없는 채로 이은 자리. 여기에 걸친 띄어쓰기는 오류로 보지 않습니다
+function joinLines(lines, edge, words, seams = []) {
+  // 줄 사이가 한 줄 넘게 비었으면 문단이 바뀐 것입니다(동아리활동 한 칸에 든 여러 동아리)
+  const gaps = lines.slice(1).map((l, i) => lines[i].y - l.y).sort((a, b) => a - b), pitch = gaps[0] || 0;
   return lines.reduce((s, l, i) => {
     if (!i) return l.text;
-    const p = lines[i - 1], gap = words || /\s$/.test(p.text) || /^\s/.test(l.text) || /[.!?,]$/.test(p.text) || roomy(p, l, edge);
+    const p = lines[i - 1];
+    if (p.y - l.y > pitch * 1.6 || (p.y - l.y > l.size * 1.9 && /^\s*\(/.test(l.text)) || /^\s*\([^()]*:[^()]*(?:클럽|동아리)\s*\)/.test(l.text) || (/[.!?)]\s*$/.test(p.text) && /^\s*\([^()]*(?:클럽|동아리)\s*\)/.test(l.text))) return `${s.trimEnd()}\n\n${l.text.trimStart()}`;
+    const gap = words || /\s$/.test(p.text) || /^\s/.test(l.text) || /[.!?,]$/.test(p.text) || roomy(p, l, edge);
+    if (!gap) seams.push(s.length);
     return gap ? `${s.trimEnd()} ${l.text.trimStart()}` : s + l.text;
   }, '').trim();
 }
@@ -325,22 +331,25 @@ export async function open(file) {
   if (count.lost > count.all * 0.02) stop('code');
   const cells = pages.flatMap((p) => p.cells); if (cells.length < 4) stop('table');
 
-  const lefts = cluster(cells.map((c) => c.left), 4), grid = new Map(), covered = new Map(), edges = new Map(), worded = new Set(); let rows = 0;
+  const lefts = cluster(cells.map((c) => c.left), 4), grid = new Map(), covered = new Map(), edges = new Map(), worded = new Set(), seams = new Map(); let rows = 0;
   for (const c of cells) { c.lines = linesOf(c.glyphs); c.col = place(lefts, c.left) + 1; const k = `${c.col}|${Math.round(c.right)}`; for (const l of c.lines) edges.set(k, Math.max(edges.get(k) ?? -1e9, l.end)); }
   const keyOf = (c) => `${c.col}|${Math.round(c.right)}`, words = new Map([...edges].map(([k, edge]) => [k, byWord(cells.filter((c) => keyOf(c) === k), edge)]));
   pages.forEach((p, i) => {
     const tops = cluster(p.cells.map((c) => -c.top), 3);
     if (!i && tops.length) { const head = linesOf(p.loose.filter((g) => g.y > -tops[0])); for (const l of head) grid.set(`1,${++rows}`, l.text.trim()); } // 첫 쪽의 표 위에 적힌 제목
     for (const c of p.cells) {
-      const top = place(tops, -c.top), at = `${c.col},${rows + top + 1}`, text = joinLines(c.lines, edges.get(keyOf(c)), words.get(keyOf(c)));
+      const top = place(tops, -c.top), at = `${c.col},${rows + top + 1}`, cuts = [], text = joinLines(c.lines, edges.get(keyOf(c)), words.get(keyOf(c)), cuts);
+      if (cuts.length && !grid.has(at)) seams.set(at, cuts);
       if (words.get(keyOf(c))) worded.add(at);
       grid.set(at, grid.has(at) ? `${grid.get(at)} ${text}` : text);
       for (let y = top; y < tops.length && (y === top || tops[y] < -c.bottom - 3); y++) for (let x = c.col; x <= lefts.length && (x === c.col || lefts[x - 1] < c.right - 4); x++) covered.set(`${x},${rows + y + 1}`, at);
     }
     rows += tops.length;
   });
+  // 마지막 쪽의 '3 / 10'. 일부만 담긴 파일인지 볼 때 씁니다
+  const foot = linesOf((pages.filter((p) => p.cells.length).at(-1) || { loose: [] }).loose).map((l) => /^\s*(\d{1,4})\s*\/\s*(\d{1,4})(?!\d)/.exec(l.text)).find(Boolean);
   const cols = lefts.length, text = (c, r) => grid.get(`${c},${r}`) ?? '';
-  const sheet = { name: 'PDF에서 옮긴 표', rows, cols, text, top: (c, r) => grid.get(covered.get(`${c},${r}`) || `${c},${r}`) ?? '', locked: () => false, spaced: (c, r) => worded.has(`${c},${r}`) };
+  const sheet = { name: 'PDF에서 옮긴 표', rows, cols, text, top: (c, r) => grid.get(covered.get(`${c},${r}`) || `${c},${r}`) ?? '', locked: () => false, spaced: (c, r) => worded.has(`${c},${r}`), seams: (c, r) => seams.get(`${c},${r}`) || [], page: foot };
   return { name: file.name, pdf: true, lost: count.lost, sheets: [sheet], save: (edits, log) => save(sheet, edits, log) };
 }
 

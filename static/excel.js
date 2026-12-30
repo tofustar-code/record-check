@@ -1,6 +1,6 @@
 // 엑셀(.xlsx) 읽기와 쓰기. 모두 브라우저 안에서 하며 밖으로 보내지 않습니다.
 // open(file)  → { name, sheets: [{ name, rows, cols, text(열, 줄), top(열, 줄), locked(열, 줄) }], save(고친 칸, 기록) }
-// make(이름, 줄들) → 새 엑셀 파일(Blob)
+// make(이름, 줄들, 열 너비, 기록) → 새 엑셀 파일(Blob)
 // 저장할 때 원본을 다시 만들지 않고 사본에서 고친 칸의 글만 바꿉니다. 서식과 다른 시트는 그대로 남습니다.
 
 const enc = new TextEncoder(), dec = new TextDecoder();
@@ -151,13 +151,14 @@ async function addSheet(parts, title, rows) {
   parts.set('[Content_Types].xml', await pack(types.replace(/<\/(?:\w+:)?Types>/, (end) => `<${tp}Override PartName="/xl/worksheets/check${file}.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/>${end}`)));
   parts.set(`xl/worksheets/check${file}.xml`, await pack(sheetXml(rows, [10, 10, 16, 16, 40, 40, 60])));
 }
-export async function make(name, rows, widths) {
+export async function make(name, rows, widths, log) {
   const parts = new Map();
   parts.set('[Content_Types].xml', await pack(`${HEAD}<Types xmlns="http://schemas.openxmlformats.org/package/2006/content-types"><Default Extension="rels" ContentType="application/vnd.openxmlformats-package.relationships+xml"/><Default Extension="xml" ContentType="application/xml"/><Override PartName="/xl/workbook.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet.main+xml"/><Override PartName="/xl/worksheets/sheet1.xml" ContentType="application/vnd.openxmlformats-officedocument.spreadsheetml.worksheet+xml"/></Types>`));
   parts.set('_rels/.rels', await pack(`${HEAD}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL}/officeDocument" Target="xl/workbook.xml"/></Relationships>`));
   parts.set('xl/workbook.xml', await pack(`${HEAD}<workbook xmlns="${MAIN}" xmlns:r="${REL}"><sheets><sheet name="${esc(name)}" sheetId="1" r:id="rId1"/></sheets></workbook>`));
   parts.set('xl/_rels/workbook.xml.rels', await pack(`${HEAD}<Relationships xmlns="http://schemas.openxmlformats.org/package/2006/relationships"><Relationship Id="rId1" Type="${REL}/worksheet" Target="worksheets/sheet1.xml"/></Relationships>`));
   parts.set('xl/worksheets/sheet1.xml', await pack(sheetXml(rows, widths)));
+  if (log) await addSheet(parts, '점검 기록', log);
   return writeZip(parts);
 }
 export function download(blob, name) {

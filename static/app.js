@@ -1,8 +1,9 @@
 // 화면: 올리기 → 열 확인 → 고칠 곳 → 내려받기. 저장소(localStorage)와 서버를 쓰지 않습니다.
-import { colName, download, make, open } from './excel.js?v=20261229a';
-import { apply, bytes, check } from './check.js?v=20261229a';
-import { YEARS } from './rules/index.js?v=20261229a';
-import { SAMPLE, WIDTHS } from './sample.js?v=20261229a';
+import { colName, download, make, open } from './excel.js?v=20261230a';
+import { flow, pageRow, split } from './pages.js?v=20261230a';
+import { apply, bytes, check } from './check.js?v=20261230a';
+import { YEARS } from './rules/index.js?v=20261230a';
+import { SAMPLE, WIDTHS } from './sample.js?v=20261230a';
 
 const $ = (s) => document.querySelector(s);
 function el(tag, props = {}, ...kids) {
@@ -26,7 +27,8 @@ basis();
 async function load(file) {
   say();
   try {
-    const book = await open(file);
+    // PDF를 읽는 코드는 PDF를 올렸을 때만 받습니다
+    const pdf = /\.pdf$/i.test(file.name), book = pdf ? await (await import('./pdf.js?v=20261230a')).open(file) : await open(file);
     S = { book, sheet: book.sheets[0], roles: [], head: 1, join: true, records: null, picked: new Set(), passed: new Set(), saved: true };
     $('#again').hidden = false; $('#s3').hidden = $('#s4').hidden = true;
     guess(); drawColumns();
@@ -113,6 +115,8 @@ function drawColumns() {
   const subject = texts.includes('글:과목별 세특') && !S.roles.includes('과목');
   box.replaceChildren(
     el('p', { class: 'hint' }, `${book.name}에서 찾은 열입니다. 쓰임이 맞는지 보고 다르면 고쳐 주세요.`),
+    book.pdf ? el('p', { class: 'hint' }, 'PDF에는 칸과 줄바꿈 정보가 남지 않아 글자의 자리를 보고 표를 되살렸습니다. 줄이 바뀐 곳은 띄어쓰기가 원본과 다를 수 있습니다. 같은 자료를 엑셀로 받을 수 있으면 엑셀이 더 정확합니다.') : '',
+    book.lost ? el('p', { class: 'hint' }, `글자 ${num(book.lost)}개는 PDF에 정보가 없어 □로 적었습니다. 원본을 보고 고쳐 주세요.`) : '',
     el('div', { class: 'picks' },
       YEARS.length > 1 && pick('점검 기준', String(YEARS.indexOf(R)), YEARS.map((y, i) => [String(i), y.title]), (v) => { R = YEARS[+v]; basis(); guessRoles(); drawColumns(); }),
       book.sheets.length > 1 && pick('시트', String(book.sheets.indexOf(sheet)), book.sheets.map((s, i) => [String(i), s.name]), (v) => { S.sheet = book.sheets[+v]; guess(); drawColumns(); }),
@@ -127,23 +131,30 @@ function drawColumns() {
 // ---------- 글 모으기 ----------
 function collect() {
   const out = [], at = (r) => S.roles.indexOf(r), cols = S.roles.map((r, c) => [c, r]).filter(([, r]) => r?.startsWith('글:'));
+  const above = pageRow(S.sheet, S.head), joins = flow(S.sheet, S.head, S.roles); // 쪽이 바뀌며 나뉜 글을 잇습니다(pages.js)
+  let before = null;
   for (const sheet of [S.sheet, ...(S.join ? twins() : [])]) {
     let last = null;
+    joins.turn();
     const get = (role, r) => (at(role) > 0 ? sheet.top(at(role), r).trim() : '');
     for (let r = S.head + 1; r <= sheet.rows; r++) {
       const heads = S.roles.filter((x, c) => x && sheet.text(c, r) && tidy(sheet.text(c, r)) === tidy(S.sheet.top(c, S.head))).length;
-      if (heads >= 2) continue; // 쪽마다 되풀이되는 제목 줄
+      if (heads >= 2 || above(sheet, r)) { joins.turn(); continue; } // 쪽마다 되풀이되는 제목 줄과 쪽 번호
       const id = Object.fromEntries(ROLES.map((k) => [k, get(k, r)])), own = !!(id.학번 || id.성명 || id.번호);
       const texts = cols.map(([c, role]) => [c, role.slice(2), sheet.text(c, r)]);
       if (!own && !texts.some(([, , t]) => t.trim())) continue;
+      if (!own && !last) last = before; // 시트가 쪽마다 나뉜 파일
       let who = own ? id : last || id; // 이름이 빈 줄은 바로 위 학생에게 이어진 것으로 봅니다
       if (!own && last) who = { ...last, 과목: id.과목 || last.과목, 영역: id.영역 || last.영역 };
       if (own && last && !id.학년 && !id.반 && !id.학번) who = { ...id, 학년: last.학년, 반: last.반 };
-      last = who;
+      last = before = who;
       const no = who.학번 || [who.학년, who.반, who.번호].filter(Boolean).join('-'), label = [no, who.성명].filter(Boolean).join(' ') || `${r}번째 줄`, key = no || who.성명 ? `${no}|${who.성명}` : `${sheet.name}|${r}`;
       for (const [c, kind, text] of texts) {
         const area = kind === BY ? areaOf(who.영역) || '그 밖의 글' : kind;
-        out.push({ id: out.length, sheet, col: c, row: r, orig: text, text, area, subject: who.과목, title: [area, who.과목].filter(Boolean).join(' · '), student: { key, label, no, name: who.성명 }, group: `${key}|${area}|${who.과목}|${kind === '그 밖의 글' || kind === '자유학기활동' ? c : ''}`, locked: sheet.locked(c, r) });
+        const prev = joins.find(sheet, c, r, { key, area, subject: who.과목, own, text });
+        if (prev) { joins.add(prev, sheet, c, r, text); continue; }
+        out.push({ id: out.length, parts: [{ sheet, col: c, row: r, from: 0, text }], orig: text, text, area, subject: who.과목, title: [area, who.과목].filter(Boolean).join(' · '), student: { key, label, no, name: who.성명 }, group: `${key}|${area}|${who.과목}|${kind === '그 밖의 글' || kind === '자유학기활동' ? c : ''}`, locked: sheet.locked(c, r) });
+        joins.put(out.at(-1), sheet, c, r, own);
       }
     }
   }
@@ -241,6 +252,7 @@ function drawRec(rec) {
       parts.push(el('div', { class: 'edit' }, area, el('div', { class: 'row' }, btn('고친 글 쓰기', () => close(area.value.replace(/\r\n?/g, '\n')), 'btn main small'), btn('그만두기', () => close(null), 'btn small'), rec.text !== rec.orig ? btn('처음 글로 되돌리기', () => close(rec.orig), 'btn small') : '', meter)));
       box.replaceChildren(...parts); area.focus(); return;
     }
+    if (rec.parts.length > 1) parts.push(el('p', { class: 'hint' }, `쪽이 바뀌며 나뉜 글 ${rec.parts.length}칸을 이어서 봤습니다. 이은 곳의 띄어쓰기를 확인해 주세요.`));
     if (rec.text) parts.push(painted(rec, all));
     parts.push(el('ul', { class: 'issues' }, all.length ? all.map((i) => line(i, refresh)) : el('li', { class: 'hint' }, '남은 것이 없습니다.')));
     if (!rec.locked) parts.push(btn('직접 고치기', () => { S.view.edit = rec.id; paint(); }, 'btn small'));
@@ -273,19 +285,21 @@ const changed = () => S.records.map((rec) => ({ rec, text: result(rec) })).filte
 function drawSave() {
   const list = changed(), left = remain().filter((i) => i.level === 'must' && !S.picked.has(i.id)).length;
   $('#save').replaceChildren(
-    el('p', {}, list.length ? `글 ${num(list.length)}칸을 고친 새 파일을 만듭니다. 올린 파일은 그대로 있습니다.` : '아직 고친 것이 없습니다. 위에서 반영할 것에 체크하거나 직접 고쳐 주세요.'),
+    el('p', {}, list.length ? `글 ${num(list.length)}칸을 고친 새 파일을 만듭니다. 올린 파일은 그대로 있습니다.` : S.book.pdf ? '아직 고친 것이 없습니다. 지금 내려받으면 PDF의 표를 그대로 옮긴 엑셀이 됩니다.' : '아직 고친 것이 없습니다. 위에서 반영할 것에 체크하거나 직접 고쳐 주세요.'),
     left ? el('p', { class: 'hint' }, `꼭 고칠 것 ${num(left)}건이 남아 있습니다. 남은 채로도 내려받을 수 있습니다.`) : '',
     el('label', { class: 'check row' }, el('input', { type: 'checkbox', checked: S.log !== false, onchange: (e) => { S.log = e.target.checked; } }), "무엇을 고쳤는지 적은 '점검 기록' 시트도 넣기"),
-    el('div', { class: 'row' }, el('button', { type: 'button', class: 'btn main', disabled: !list.length, onclick: saveFile }, '고친 엑셀 내려받기')));
+    el('div', { class: 'row' }, el('button', { type: 'button', class: 'btn main', disabled: !list.length && !S.book.pdf, onclick: saveFile }, list.length || !S.book.pdf ? '고친 엑셀 내려받기' : '엑셀로 내려받기')));
 }
 async function saveFile() {
   say();
   try {
     const list = changed(), log = [['학번', '성명', '영역', '고친 종류', '처음 글', '고친 글', '까닭']];
     for (const { rec, text } of list) { const used = chosen(rec), hand = rec.text !== rec.orig; log.push([rec.student.no, rec.student.name, rec.title, [...new Set([...(hand ? ['직접 고침'] : []), ...used.map((i) => i.type)])].join(', '), rec.orig, text, [...new Set(used.map((i) => i.why))].join(' ')]); }
-    const blob = await S.book.save(list.map(({ rec, text }) => ({ sheet: rec.sheet, col: rec.col, row: rec.row, text })), S.log === false ? null : log);
-    const m = /^(.*?)(\.xls[xm])?$/i.exec(S.book.name);
-    download(blob, `${m[1]}_점검반영${m[2] || '.xlsx'}`);
+    // PDF는 새 엑셀로 만들므로, 고치지 않은 글도 나뉜 칸을 하나로 모읍니다
+    const rest = S.book.pdf ? S.records.filter((r) => r.parts.length > 1 && !list.some((x) => x.rec === r)).map((rec) => ({ rec, text: rec.orig })) : [];
+    const blob = await S.book.save([...list, ...rest].flatMap(({ rec, text }) => split(rec, text, S.book.pdf)), S.log === false || log.length < 2 ? null : log);
+    const m = /^(.*?)(\.xls[xm]|\.pdf)?$/i.exec(S.book.name);
+    download(blob, `${m[1]}_점검반영${S.book.pdf ? '.xlsx' : m[2] || '.xlsx'}`);
     S.saved = true;
   } catch (e) { say(e.message || '파일을 만들지 못했습니다.'); }
 }
